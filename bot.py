@@ -58,12 +58,12 @@ def init_db():
         CREATE TABLE IF NOT EXISTS reminders (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             pet_id INTEGER,
-            kind TEXT NOT NULL,          -- 'monthly' или 'once'
-            day_of_month INTEGER,      -- 1..31 для 'monthly'
-            target_date TEXT,          -- 'YYYY-MM-DD' для 'once'
-            notify_time TEXT DEFAULT '10:00', -- 'HH:MM'
+            kind TEXT NOT NULL,
+            day_of_month INTEGER,
+            target_date TEXT,
+            notify_time TEXT DEFAULT '10:00',
             title TEXT NOT NULL,
-            last_sent_key TEXT,        -- защита от повторной отправки в тот же день/месяц
+            last_sent_key TEXT,
             is_done INTEGER DEFAULT 0,
             FOREIGN KEY (pet_id) REFERENCES pets(id)
         )
@@ -75,10 +75,18 @@ def init_db():
             pet_id INTEGER NOT NULL,
             file_id TEXT NOT NULL,
             note TEXT,
+            photo_date TEXT NOT NULL,
             created_at TEXT NOT NULL,
             FOREIGN KEY (pet_id) REFERENCES pets(id)
         )
     """)
+
+    # Мягкая миграция на случай, если таблица pet_photos уже существовала без photo_date
+    cursor.execute("PRAGMA table_info(pet_photos)")
+    cols = [c[1] for c in cursor.fetchall()]
+    if "photo_date" not in cols:
+        cursor.execute("ALTER TABLE pet_photos ADD COLUMN photo_date TEXT")
+        cursor.execute("UPDATE pet_photos SET photo_date = substr(created_at, 1, 10) WHERE photo_date IS NULL")
 
     conn.commit()
     conn.close()
@@ -92,6 +100,11 @@ class PetStates(StatesGroup):
     add_pet_birth = State()
     add_pet_weight = State()
 
+    edit_pet_name = State()
+    edit_pet_birth = State()
+    edit_pet_weight = State()
+
+    add_weight_date = State()
     add_weight_value = State()
 
     rem_monthly_day = State()
@@ -103,7 +116,11 @@ class PetStates(StatesGroup):
     rem_once_title = State()
 
     photo_upload = State()
+    photo_date = State()
     photo_note = State()
+
+    report_start = State()
+    report_end = State()
 
 
 def is_owner(user_id: int) -> bool:
@@ -121,11 +138,16 @@ def parse_weight(raw: str) -> float | None:
         return None
 
 
-def parse_date_str(raw: str) -> date | None:
+def parse_date_str(raw: str, allow_dash_today: bool = False) -> date | None:
     s = raw.strip()
-    for fmt in ("%d.%m.%Y", "%Y-%m-%d"):
+    if allow_dash_today and s == "-":
+        return date.today()
+    for fmt in ("%d.%m.%Y", "%Y-%m-%d", "%d.%m.%y"):
         try:
-            return datetime.strptime(s, fmt).date()
+            dt = datetime.strptime(s, fmt).date()
+            if fmt == "%d.%m.%y":
+                dt = dt.replace(year=dt.year + 2000 if dt.year < 100 else dt.year)
+            return dt
         except ValueError:
             continue
     return None
@@ -196,7 +218,7 @@ def get_active_pet():
             cursor.execute("UPDATE pets SET is_active = 1 WHERE id = ?", (row[0],))
             conn.commit()
     conn.close()
-    return row  # (id, name, birth_date, current_weight) или None
+    return row
 
 
 def set_active_pet(pet_id: int):
@@ -204,6 +226,28 @@ def set_active_pet(pet_id: int):
     cursor = conn.cursor()
     cursor.execute("UPDATE pets SET is_active = 0")
     cursor.execute("UPDATE pets SET is_active = 1 WHERE id = ?", (pet_id,))
+    conn.commit()
+    conn.close()
+
+
+def recalculate_weight_logs(pet_id: int):
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id, log_date, weight FROM weight_logs WHERE pet_id = ? ORDER BY log_date ASC, id ASC",
+        (pet_id,),
+    )
+    rows = cursor.fetchall()
+    prev_weight = None
+    for log_id, _, w in rows:
+        diff = None if prev_weight is None else round(w - prev_weight, 3)
+        cursor.execute("UPDATE weight_logs SET diff = ? WHERE id = ?", (diff, log_id))
+        prev_weight = w
+
+    if rows:
+        latest_weight = rows[-1][2]
+        cursor.execute("UPDATE pets SET current_weight = ? WHERE id = ?", (latest_weight, pet_id))
+
     conn.commit()
     conn.close()
 
@@ -219,6 +263,7 @@ def main_menu_kb() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="📸 Фото-дневник", callback_data="photos_menu"),
         ],
         [
+            InlineKeyboardButton(text="📅 Отчет за даты", callback_data="report_menu"),
             InlineKeyboardButton(text="➕ Добавить питомца", callback_data="add_pet"),
         ],
     ])
@@ -248,7 +293,7 @@ async def render_home(target_message: Message, edit: bool = False):
         text = (
             f"🐾 **Активный питомец: {name}**\n"
             f"🎂 Возраст: **{age_str}** (д.р. {b_formatted})\n"
-            f"⚖️ Текущий вес: **{weight:g} кг**\n\n"
+            f"⚖️ Актуальный вес: **{weight:g} кг**\n\n"
             f"Выбери раздел:"
         )
         kb = main_menu_kb()
@@ -277,7 +322,7 @@ async def cb_home(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-# ---------------- ДОБАВЛЕНИЕ И ВЫБОР ПИТОМЦА ----------------
+# ---------------- ДОБАВЛЕНИЕ, ВЫБОР И РЕДАКТИРОВАНИЕ ПИТОМЦА ----------------
 
 @router.callback_query(F.data == "add_pet")
 async def cb_add_pet(callback: CallbackQuery, state: FSMContext):
@@ -305,7 +350,7 @@ async def msg_pet_name(message: Message, state: FSMContext):
     await state.update_data(pet_name=name)
     await state.set_state(PetStates.add_pet_birth)
     await message.answer(
-        f"Кличка: **{name}**\nТеперь введи день рождения (например, `15.05.2023` или `2023-05-15`):",
+        f"Кличка: **{name}**\nТеперь введи день рождения (например, `15.05.2023`):",
         parse_mode="Markdown",
     )
 
@@ -355,6 +400,8 @@ async def msg_pet_weight(message: Message, state: FSMContext):
     conn.commit()
     conn.close()
 
+    recalculate_weight_logs(pet_id)
+
     await state.clear()
     await message.answer(f"✅ Питомец **{name}** добавлен!", parse_mode="Markdown")
     await render_home(message, edit=False)
@@ -384,8 +431,10 @@ async def cb_pet_profile(callback: CallbackQuery):
         b_fmt = date.fromisoformat(b_iso).strftime("%d.%m.%Y")
         mark = "🟢 " if is_act else "⚪ "
         lines.append(f"{mark}**{name}** — {age_str} (д.р. {b_fmt}), вес: **{w:g} кг**")
+        row_btns = [InlineKeyboardButton(text=f"✏️ Изменить {name}", callback_data=f"edit_pet_{p_id}")]
         if not is_act:
-            buttons.append([InlineKeyboardButton(text=f"Сделать активным: {name}", callback_data=f"set_pet_{p_id}")])
+            row_btns.append(InlineKeyboardButton(text="Сделать активным", callback_data=f"set_pet_{p_id}"))
+        buttons.append(row_btns)
 
     buttons.append([InlineKeyboardButton(text="➕ Добавить питомца", callback_data="add_pet")])
     buttons.append([InlineKeyboardButton(text="🏠 В главное меню", callback_data="home")])
@@ -409,6 +458,135 @@ async def cb_set_pet(callback: CallbackQuery):
     await cb_pet_profile(callback)
 
 
+@router.callback_query(F.data.startswith("edit_pet_"))
+async def cb_edit_pet(callback: CallbackQuery, state: FSMContext):
+    if not is_owner(callback.from_user.id):
+        await callback.answer()
+        return
+    pet_id = int(callback.data.split("_")[-1])
+
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, name, birth_date, current_weight FROM pets WHERE id = ?", (pet_id,))
+    pet = cursor.fetchone()
+    conn.close()
+
+    if not pet:
+        await callback.answer("Питомец не найден", show_alert=True)
+        return
+
+    _, name, b_iso, w = pet
+    b_fmt = date.fromisoformat(b_iso).strftime("%d.%m.%Y")
+    await state.update_data(edit_pet_id=pet_id)
+    await state.set_state(PetStates.edit_pet_name)
+
+    await callback.message.edit_text(
+        f"✏️ **Редактирование: {name}**\n"
+        f"Текущие данные: д.р. `{b_fmt}`, вес `{w:g} кг`.\n\n"
+        f"Введи новую кличку или отправь `-`, чтобы оставить **{name}**:",
+        reply_markup=back_home_kb(),
+        parse_mode="Markdown",
+    )
+    await callback.answer()
+
+
+@router.message(PetStates.edit_pet_name)
+async def msg_edit_pet_name(message: Message, state: FSMContext):
+    if not is_owner(message.from_user.id):
+        return
+    raw = (message.text or "").strip()
+    data = await state.get_data()
+    pet_id = data["edit_pet_id"]
+
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute("SELECT name, birth_date, current_weight FROM pets WHERE id = ?", (pet_id,))
+    cur_name, cur_birth, cur_weight = cursor.fetchone()
+    conn.close()
+
+    new_name = cur_name if raw in ("", "-") else raw
+    await state.update_data(edit_name=new_name)
+    await state.set_state(PetStates.edit_pet_birth)
+
+    b_fmt = date.fromisoformat(cur_birth).strftime("%d.%m.%Y")
+    await message.answer(
+        f"Кличка: **{new_name}**\n"
+        f"Введи новый день рождения (`ДД.ММ.ГГГГ`) или `-`, чтобы оставить `{b_fmt}`:",
+        parse_mode="Markdown",
+    )
+
+
+@router.message(PetStates.edit_pet_birth)
+async def msg_edit_pet_birth(message: Message, state: FSMContext):
+    if not is_owner(message.from_user.id):
+        return
+    raw = (message.text or "").strip()
+    data = await state.get_data()
+    pet_id = data["edit_pet_id"]
+
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute("SELECT birth_date, current_weight FROM pets WHERE id = ?", (pet_id,))
+    cur_birth, cur_weight = cursor.fetchone()
+    conn.close()
+
+    if raw == "-":
+        new_birth_iso = cur_birth
+    else:
+        parsed = parse_date_str(raw)
+        if not parsed:
+            await message.answer("Не понял дату. Введи `ДД.ММ.ГГГГ` или `-` чтобы оставить старую:")
+            return
+        new_birth_iso = parsed.isoformat()
+
+    await state.update_data(edit_birth=new_birth_iso)
+    await state.set_state(PetStates.edit_pet_weight)
+
+    await message.answer(
+        f"Дата рождения: **{date.fromisoformat(new_birth_iso).strftime('%d.%m.%Y')}**\n"
+        f"Введи новый вес в кг или `-`, чтобы оставить `{cur_weight:g} кг`:",
+        parse_mode="Markdown",
+    )
+
+
+@router.message(PetStates.edit_pet_weight)
+async def msg_edit_pet_weight(message: Message, state: FSMContext):
+    if not is_owner(message.from_user.id):
+        return
+    raw = (message.text or "").strip()
+    data = await state.get_data()
+    pet_id = data["edit_pet_id"]
+
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute("SELECT current_weight FROM pets WHERE id = ?", (pet_id,))
+    cur_weight = cursor.fetchone()[0]
+
+    if raw == "-":
+        new_weight = cur_weight
+    else:
+        parsed_w = parse_weight(raw)
+        if parsed_w is None:
+            await message.answer("Некорректный вес. Введи число больше 0 или `-` чтобы оставить старый:")
+            conn.close()
+            return
+        new_weight = parsed_w
+
+    new_name = data["edit_name"]
+    new_birth = data["edit_birth"]
+
+    cursor.execute(
+        "UPDATE pets SET name = ?, birth_date = ?, current_weight = ? WHERE id = ?",
+        (new_name, new_birth, new_weight, pet_id),
+    )
+    conn.commit()
+    conn.close()
+
+    await state.clear()
+    await message.answer(f"✅ Данные питомца **{new_name}** обновлены!", parse_mode="Markdown")
+    await render_home(message, edit=False)
+
+
 # ---------------- УЧЕТ ВЕСА ----------------
 
 @router.callback_query(F.data == "weight_menu")
@@ -426,7 +604,7 @@ async def cb_weight_menu(callback: CallbackQuery):
     conn = get_conn()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT log_date, weight, diff FROM weight_logs WHERE pet_id = ? ORDER BY id DESC LIMIT 12",
+        "SELECT log_date, weight, diff FROM weight_logs WHERE pet_id = ? ORDER BY log_date DESC, id DESC LIMIT 12",
         (pet_id,),
     )
     logs = cursor.fetchall()
@@ -434,7 +612,7 @@ async def cb_weight_menu(callback: CallbackQuery):
 
     lines = [
         f"⚖️ **Журнал веса — {name}**",
-        f"Текущий вес: **{cur_weight:g} кг**\n",
+        f"Актуальный вес: **{cur_weight:g} кг**\n",
         "**История (дата | вес | разница):**",
     ]
 
@@ -454,7 +632,7 @@ async def cb_weight_menu(callback: CallbackQuery):
             lines.append(f"• `{d_fmt}` | **{w:g} кг** | {diff_str}")
 
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="➕ Записать новый вес", callback_data="add_weight")],
+        [InlineKeyboardButton(text="➕ Записать вес (с датой)", callback_data="add_weight")],
         [InlineKeyboardButton(text="🏠 В главное меню", callback_data="home")],
     ])
 
@@ -471,13 +649,31 @@ async def cb_add_weight(callback: CallbackQuery, state: FSMContext):
     if not pet:
         await callback.answer()
         return
-    await state.set_state(PetStates.add_weight_value)
+    await state.set_state(PetStates.add_weight_date)
     await callback.message.edit_text(
-        f"⚖️ **Новый замер веса для {pet[1]}**\n\nВведи вес в кг (например, `4.45` или `4,45`):",
+        f"⚖️ **Новый замер веса для {pet[1]}**\n\n"
+        f"Введи дату замера в формате `ДД.ММ.ГГГГ` (например, `05.11.2026` для старого замера) или `-` для сегодняшней даты:",
         reply_markup=back_home_kb(),
         parse_mode="Markdown",
     )
     await callback.answer()
+
+
+@router.message(PetStates.add_weight_date)
+async def msg_add_weight_date(message: Message, state: FSMContext):
+    if not is_owner(message.from_user.id):
+        return
+    parsed_date = parse_date_str(message.text or "", allow_dash_today=True)
+    if not parsed_date:
+        await message.answer("Не понял дату. Введи `ДД.ММ.ГГГГ` (например, `05.11.2026`) или `-` для сегодня:")
+        return
+
+    await state.update_data(weight_date_iso=parsed_date.isoformat())
+    await state.set_state(PetStates.add_weight_value)
+    await message.answer(
+        f"Дата замера: **{parsed_date.strftime('%d.%m.%Y')}**\nТеперь введи вес в кг (например, `4.45` или `4,45`):",
+        parse_mode="Markdown",
+    )
 
 
 @router.message(PetStates.add_weight_value)
@@ -494,24 +690,45 @@ async def msg_add_weight(message: Message, state: FSMContext):
         await state.clear()
         return
 
-    pet_id, name, _, prev_weight = pet
-    diff = round(w - prev_weight, 3)
-    today_iso = date.today().isoformat()
+    data = await state.get_data()
+    log_date_iso = data.get("weight_date_iso", date.today().isoformat())
+    pet_id, name, _, _ = pet
 
     conn = get_conn()
     cursor = conn.cursor()
     cursor.execute(
-        "INSERT INTO weight_logs (pet_id, log_date, weight, diff) VALUES (?, ?, ?, ?)",
-        (pet_id, today_iso, w, diff),
+        "INSERT INTO weight_logs (pet_id, log_date, weight, diff) VALUES (?, ?, ?, NULL)",
+        (pet_id, log_date_iso, w),
     )
-    cursor.execute("UPDATE pets SET current_weight = ? WHERE id = ?", (w, pet_id))
     conn.commit()
     conn.close()
 
+    recalculate_weight_logs(pet_id)
+
+    conn = get_conn()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT diff FROM weight_logs WHERE pet_id = ? AND log_date = ? AND weight = ? ORDER BY id DESC LIMIT 1",
+        (pet_id, log_date_iso, w),
+    )
+    row = cursor.fetchone()
+    conn.close()
+
+    diff = row[0] if row else None
     await state.clear()
-    diff_text = f"+{diff:g} кг" if diff > 0 else f"{diff:g} кг"
+
+    d_fmt = date.fromisoformat(log_date_iso).strftime("%d.%m.%Y")
+    if diff is None:
+        diff_text = "первый замер"
+    elif diff > 0:
+        diff_text = f"+{diff:g} кг"
+    elif diff < 0:
+        diff_text = f"{diff:g} кг"
+    else:
+        diff_text = "0 кг"
+
     await message.answer(
-        f"✅ Записано для **{name}**: **{w:g} кг** (разница с прошлым замером: **{diff_text}**)",
+        f"✅ Записано для **{name}** за `{d_fmt}`: **{w:g} кг** (разница: **{diff_text}**)",
         parse_mode="Markdown",
     )
     await render_home(message, edit=False)
@@ -593,13 +810,13 @@ async def msg_rem_monthly_day(message: Message, state: FSMContext):
         if not (1 <= day_num <= 28):
             raise ValueError
     except ValueError:
-        await message.answer("Введи число от `1` до `28` (чтобы напоминание точно приходило каждый месяц):", parse_mode="Markdown")
+        await message.answer("Введи число от `1` до `28`:", parse_mode="Markdown")
         return
 
     await state.update_data(rem_day=day_num)
     await state.set_state(PetStates.rem_monthly_time)
     await message.answer(
-        f"День: **{day_num}-е число**\nВведи время в формате `ЧЧ:ММ` (например, `10:00` или `19:30`):",
+        f"День: **{day_num}-е число**\nВведи время в формате `ЧЧ:ММ` (например, `10:00`):",
         parse_mode="Markdown",
     )
 
@@ -616,7 +833,7 @@ async def msg_rem_monthly_time(message: Message, state: FSMContext):
     await state.update_data(rem_time=t_str)
     await state.set_state(PetStates.rem_monthly_title)
     await message.answer(
-        f"Время: `{t_str}`\nТеперь напиши текст напоминания (например, *подстричь когти* или *взвесить*):",
+        f"Время: `{t_str}`\nТеперь напиши текст напоминания:",
         parse_mode="Markdown",
     )
 
@@ -662,7 +879,7 @@ async def cb_add_rem_once(callback: CallbackQuery, state: FSMContext):
     await state.set_state(PetStates.rem_once_date)
     await callback.message.edit_text(
         "📌 **Разовое напоминание**\n\n"
-        "Введи дату в формате `ДД.ММ.ГГГГ` (например, `25.12.2026` — визит к ветеринару или конец курса таблеток):",
+        "Введи дату в формате `ДД.ММ.ГГГГ` (например, `25.12.2026`):",
         reply_markup=back_home_kb(),
         parse_mode="Markdown",
     )
@@ -697,7 +914,7 @@ async def msg_rem_once_time(message: Message, state: FSMContext):
 
     await state.update_data(rem_time=t_str)
     await state.set_state(PetStates.rem_once_title)
-    await message.answer("Напиши текст напоминания (например, *осмотр у ветеринара* или *конец курса антибиотика*):", parse_mode="Markdown")
+    await message.answer("Напиши текст напоминания:")
 
 
 @router.message(PetStates.rem_once_title)
@@ -778,7 +995,7 @@ async def cb_photos_menu(callback: CallbackQuery):
     await callback.message.edit_text(
         f"📸 **Фото-дневник — {name}**\n\n"
         f"Сохранено фото-заметок: **{cnt}**.\n"
-        f"Удобно отслеживать динамику (например, заживление или состояние зуба по датам).",
+        f"Можно прикреплять фото, указывать дату и подпись для отслеживания динамики.",
         reply_markup=kb,
         parse_mode="Markdown",
     )
@@ -797,7 +1014,8 @@ async def cb_add_photo(callback: CallbackQuery, state: FSMContext):
 
     await state.set_state(PetStates.photo_upload)
     await callback.message.edit_text(
-        f"📸 **Новое фото для {pet[1]}**\n\nОтправь фотографию сюда:",
+        f"📸 **Новое фото для {pet[1]}**\n\n"
+        f"Отправь фотографию (можно сразу с подписью или без нее):",
         reply_markup=back_home_kb(),
         parse_mode="Markdown",
     )
@@ -809,10 +1027,11 @@ async def msg_photo_upload(message: Message, state: FSMContext):
     if not is_owner(message.from_user.id):
         return
     best_photo = message.photo[-1]
-    await state.update_data(photo_file_id=best_photo.file_id)
-    await state.set_state(PetStates.photo_note)
+    caption = (message.caption or "").strip()
+    await state.update_data(photo_file_id=best_photo.file_id, initial_caption=caption)
+    await state.set_state(PetStates.photo_date)
     await message.answer(
-        "Фото получено! Теперь напиши заметку (например, *сломанный зуб — день 7* или *без изменений*), либо отправь `-` если заметка не нужна:",
+        "Фото получено! Введи дату фото в формате `ДД.ММ.ГГГГ` (например, `10.12.2026`) или `-`, чтобы поставить сегодняшнюю дату:",
         parse_mode="Markdown",
     )
 
@@ -821,7 +1040,36 @@ async def msg_photo_upload(message: Message, state: FSMContext):
 async def msg_photo_not_photo(message: Message):
     if not is_owner(message.from_user.id):
         return
-    await message.answer("Пожалуйста, отправь именно фотографию (картинку).")
+    await message.answer("Отправь именно фотографию (не документ/файл и не просто текст).")
+
+
+@router.message(PetStates.photo_date)
+async def msg_photo_date(message: Message, state: FSMContext):
+    if not is_owner(message.from_user.id):
+        return
+    parsed_date = parse_date_str(message.text or "", allow_dash_today=True)
+    if not parsed_date:
+        await message.answer("Не понял дату. Введи `ДД.ММ.ГГГГ` или `-` для сегодняшней даты:")
+        return
+
+    data = await state.get_data()
+    initial_caption = data.get("initial_caption", "")
+    await state.update_data(photo_date_iso=parsed_date.isoformat())
+    await state.set_state(PetStates.photo_note)
+
+    if initial_caption:
+        await message.answer(
+            f"Дата: **{parsed_date.strftime('%d.%m.%Y')}**\n"
+            f"Найдена подпись к фото: *{initial_caption}*\n"
+            f"Напиши новую подпись/заметку, отправь `-` чтобы оставить текущую, или `пусто` чтобы убрать подпись:",
+            parse_mode="Markdown",
+        )
+    else:
+        await message.answer(
+            f"Дата: **{parsed_date.strftime('%d.%m.%Y')}**\n"
+            f"Напиши подпись/заметку к фото (например, *зуб — неделя 2*) или `-` если без подписи:",
+            parse_mode="Markdown",
+        )
 
 
 @router.message(PetStates.photo_note)
@@ -829,28 +1077,39 @@ async def msg_photo_note(message: Message, state: FSMContext):
     if not is_owner(message.from_user.id):
         return
     raw_note = (message.text or "").strip()
-    note = "" if raw_note == "-" else raw_note
-
     data = await state.get_data()
+    initial_caption = data.get("initial_caption", "")
+
+    if raw_note == "-":
+        note = initial_caption
+    elif raw_note.lower() == "пусто":
+        note = ""
+    else:
+        note = raw_note
+
     pet = get_active_pet()
     if not pet:
         await state.clear()
         return
 
     pet_id, name, _, _ = pet
+    photo_date_iso = data.get("photo_date_iso", date.today().isoformat())
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
 
     conn = get_conn()
     cursor = conn.cursor()
     cursor.execute(
-        "INSERT INTO pet_photos (pet_id, file_id, note, created_at) VALUES (?, ?, ?, ?)",
-        (pet_id, data["photo_file_id"], note, now_str),
+        "INSERT INTO pet_photos (pet_id, file_id, note, photo_date, created_at) VALUES (?, ?, ?, ?, ?)",
+        (pet_id, data["photo_file_id"], note, photo_date_iso, now_str),
     )
     conn.commit()
     conn.close()
 
     await state.clear()
-    await message.answer(f"✅ Фото сохранено в дневник питомца **{name}**!", parse_mode="Markdown")
+    await message.answer(
+        f"✅ Фото сохранено в дневник **{name}** за `{date.fromisoformat(photo_date_iso).strftime('%d.%m.%Y')}`!",
+        parse_mode="Markdown",
+    )
     await render_home(message, edit=False)
 
 
@@ -868,7 +1127,7 @@ async def cb_view_photos(callback: CallbackQuery):
     conn = get_conn()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT file_id, note, created_at FROM pet_photos WHERE pet_id = ? ORDER BY id ASC",
+        "SELECT file_id, note, photo_date, created_at FROM pet_photos WHERE pet_id = ? ORDER BY COALESCE(photo_date, substr(created_at, 1, 10)) ASC, id ASC",
         (pet_id,),
     )
     photos = cursor.fetchall()
@@ -881,13 +1140,131 @@ async def cb_view_photos(callback: CallbackQuery):
         return
 
     await callback.message.answer(f"🖼 **Хронология фото — {name}** (всего: {len(photos)}):", parse_mode="Markdown")
-    for idx, (file_id, note, created_at) in enumerate(photos, start=1):
-        caption = f"#{idx} • {created_at}"
+    for idx, (file_id, note, p_date_iso, created_at) in enumerate(photos, start=1):
+        p_date_fmt = date.fromisoformat(p_date_iso).strftime("%d.%m.%Y") if p_date_iso else created_at
+        caption = f"#{idx} • Дата: {p_date_fmt}"
         if note:
-            caption += f"\n{note}"
+            caption += f"\nПодпись: {note}"
         await callback.message.answer_photo(photo=file_id, caption=caption)
 
     await callback.message.answer("Навигация:", reply_markup=back_home_kb())
+
+
+# ---------------- ОТЧЕТ ЗА ДАТЫ ----------------
+
+@router.callback_query(F.data == "report_menu")
+async def cb_report_menu(callback: CallbackQuery, state: FSMContext):
+    if not is_owner(callback.from_user.id):
+        await callback.answer()
+        return
+    pet = get_active_pet()
+    if not pet:
+        await callback.answer("Сначала добавь питомца", show_alert=True)
+        return
+
+    await state.set_state(PetStates.report_start)
+    await callback.message.edit_text(
+        f"📅 **Отчет за период — {pet[1]}**\n\n"
+        f"Введи начальную дату в формате `ДД.ММ.ГГГГ` (например, `01.11.2026`):",
+        reply_markup=back_home_kb(),
+        parse_mode="Markdown",
+    )
+    await callback.answer()
+
+
+@router.message(PetStates.report_start)
+async def msg_report_start(message: Message, state: FSMContext):
+    if not is_owner(message.from_user.id):
+        return
+    start_d = parse_date_str(message.text or "")
+    if not start_d:
+        await message.answer("Не понял дату. Введи начальную дату в формате `ДД.ММ.ГГГГ`:")
+        return
+
+    await state.update_data(report_start_iso=start_d.isoformat())
+    await state.set_state(PetStates.report_end)
+    await message.answer(
+        f"Начало: **{start_d.strftime('%d.%m.%Y')}**\n"
+        f"Теперь введи конечную дату в формате `ДД.ММ.ГГГГ` или `-` для сегодняшней даты:",
+        parse_mode="Markdown",
+    )
+
+
+@router.message(PetStates.report_end)
+async def msg_report_end(message: Message, state: FSMContext):
+    if not is_owner(message.from_user.id):
+        return
+    end_d = parse_date_str(message.text or "", allow_dash_today=True)
+    if not end_d:
+        await message.answer("Не понял дату. Введи конечную дату `ДД.ММ.ГГГГ` или `-` для сегодня:")
+        return
+
+    data = await state.get_data()
+    start_iso = data["report_start_iso"]
+    end_iso = end_d.isoformat()
+    if start_iso > end_iso:
+        start_iso, end_iso = end_iso, start_iso
+
+    pet = get_active_pet()
+    await state.clear()
+    if not pet:
+        return
+
+    pet_id, name, _, _ = pet
+    conn = get_conn()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """
+        SELECT log_date, weight, diff FROM weight_logs
+        WHERE pet_id = ? AND log_date BETWEEN ? AND ?
+        ORDER BY log_date ASC, id ASC
+        """,
+        (pet_id, start_iso, end_iso),
+    )
+    weights = cursor.fetchall()
+
+    cursor.execute(
+        """
+        SELECT photo_date, note FROM pet_photos
+        WHERE pet_id = ? AND COALESCE(photo_date, substr(created_at, 1, 10)) BETWEEN ? AND ?
+        ORDER BY COALESCE(photo_date, substr(created_at, 1, 10)) ASC, id ASC
+        """,
+        (pet_id, start_iso, end_iso),
+    )
+    photos = cursor.fetchall()
+    conn.close()
+
+    s_fmt = date.fromisoformat(start_iso).strftime("%d.%m.%Y")
+    e_fmt = date.fromisoformat(end_iso).strftime("%d.%m.%Y")
+
+    lines = [f"📊 **Отчет за {s_fmt} — {e_fmt} ({name})**\n"]
+
+    lines.append("⚖️ **Замеры веса:**")
+    if not weights:
+        lines.append("• Нет записей за выбранный период")
+    else:
+        for d_iso, w, diff in weights:
+            d_fmt = date.fromisoformat(d_iso).strftime("%d.%m.%Y")
+            if diff is None:
+                diff_str = "—"
+            elif diff > 0:
+                diff_str = f"+{diff:g} кг"
+            elif diff < 0:
+                diff_str = f"{diff:g} кг"
+            else:
+                diff_str = "0 кг"
+            lines.append(f"• `{d_fmt}`: **{w:g} кг** ({diff_str})")
+
+    lines.append("\n📸 **Фото-заметки:**")
+    if not photos:
+        lines.append("• Нет фото за выбранный период")
+    else:
+        for p_iso, note in photos:
+            p_fmt = date.fromisoformat(p_iso).strftime("%d.%m.%Y") if p_iso else "без даты"
+            lines.append(f"• `{p_fmt}`: {note or 'без подписи'}")
+
+    await message.answer("\n".join(lines), reply_markup=back_home_kb(), parse_mode="Markdown")
 
 
 # ---------------- ФОНОВАЯ ПРОВЕРКА НАПОМИНАНИЙ ----------------
@@ -904,7 +1281,6 @@ async def reminder_loop():
             conn = get_conn()
             cursor = conn.cursor()
 
-            # Регулярные ежемесячные напоминания
             cursor.execute("""
                 SELECT r.id, r.notify_time, r.title, r.last_sent_key, p.name
                 FROM reminders r
@@ -924,7 +1300,6 @@ async def reminder_loop():
                     )
                     cursor.execute("UPDATE reminders SET last_sent_key = ? WHERE id = ?", (sent_key, r_id))
 
-            # Разовые напоминания на конкретную дату
             cursor.execute("""
                 SELECT r.id, r.notify_time, r.title, r.last_sent_key, p.name
                 FROM reminders r
