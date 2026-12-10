@@ -1,0 +1,1887 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>Питомцы — Бытовуха</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <meta name="theme-color" id="meta-theme-color" content="#1c1a18">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Питомцы">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+    import {
+      getFirestore, collection, addDoc, getDocs, updateDoc, doc,
+      query, orderBy, serverTimestamp, deleteDoc, onSnapshot
+    } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyABZ3unxN6m72agBAbfKGlLsjbTFNe3hAg",
+      authDomain: "bytovyha-18d1c.firebaseapp.com",
+      projectId: "bytovyha-18d1c",
+      storageBucket: "bytovyha-18d1c.firebasestorage.app",
+      messagingSenderId: "573240631584",
+      appId: "1:573240631584:web:21b9b19d42891db335f745"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+
+    const SHARED_EMAIL = "asedelnikova853@gmail.com";
+    const SHARED_PASSWORD = "1234567";
+
+    const ICON_DELETE = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`;
+
+    let deferredInstallPrompt = null;
+    let activeUnsub = null;
+    let reminderTimer = null;
+
+    let allPets = [];
+    let selectedPetId = '';
+    let allWeights = [];
+    let allReminders = [];
+    let allPhotos = [];
+
+    let unsubPets = null;
+    let unsubWeights = null;
+    let unsubReminders = null;
+    let unsubPhotos = null;
+
+    const MONTHS_RU = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
+    const WEEKDAYS_RU = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+
+    function applySavedTheme() {
+      const saved = localStorage.getItem('byt-theme');
+      const isLight = saved === 'light';
+      document.body.classList.toggle('light', isLight);
+      const meta = document.getElementById('meta-theme-color');
+      if (meta) meta.setAttribute('content', isLight ? '#fdfbf7' : '#1c1a18');
+    }
+    applySavedTheme();
+
+    function clearTabListener() {
+      if (activeUnsub) {
+        activeUnsub();
+        activeUnsub = null;
+      }
+    }
+
+    function stopBackgroundListeners() {
+      [unsubPets, unsubWeights, unsubReminders, unsubPhotos].forEach((fn) => {
+        if (typeof fn === 'function') fn();
+      });
+      unsubPets = unsubWeights = unsubReminders = unsubPhotos = null;
+    }
+
+    function escapeHtml(str) {
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+
+    function getLocalToday() {
+      const d = new Date();
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+
+    function formatDisplayDate(iso) {
+      if (!iso) return '';
+      const parts = iso.split('-');
+      if (parts.length !== 3) return iso;
+      return `${parts[2]}.${parts[1]}.${parts[0]}`;
+    }
+
+    function parseWeight(raw) {
+      if (raw === null || raw === undefined) return null;
+      const cleaned = String(raw).trim().replace(',', '.');
+      if (!cleaned) return null;
+      const num = Number(cleaned);
+      if (!Number.isFinite(num) || num <= 0 || num > 250) return null;
+      return Math.round(num * 1000) / 1000;
+    }
+
+    function formatKg(val) {
+      if (val === null || val === undefined || !Number.isFinite(Number(val))) return '—';
+      return `${Number(val)} кг`;
+    }
+
+    function formatDiff(diff) {
+      if (diff === null || diff === undefined || !Number.isFinite(Number(diff))) return 'первый замер';
+      const n = Math.round(Number(diff) * 1000) / 1000;
+      if (n > 0) return `+${n} кг`;
+      if (n < 0) return `${n} кг`;
+      return '0 кг';
+    }
+
+    function pluralRu(n, one, few, many) {
+      const abs = Math.abs(n) % 100;
+      const last = abs % 10;
+      if (abs > 10 && abs < 20) return many;
+      if (last > 1 && last < 5) return few;
+      if (last === 1) return one;
+      return many;
+    }
+
+    function calcAge(birthIso) {
+      if (!birthIso) return 'не указан';
+      const parts = birthIso.split('-').map(Number);
+      if (parts.length !== 3) return birthIso;
+      const birth = new Date(parts[0], parts[1] - 1, parts[2]);
+      const now = new Date();
+      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      if (birth > today) return 'еще не родился';
+
+      let years = today.getFullYear() - birth.getFullYear();
+      let months = today.getMonth() - birth.getMonth();
+      if (today.getDate() < birth.getDate()) months -= 1;
+      if (months < 0) {
+        years -= 1;
+        months += 12;
+      }
+
+      const chunks = [];
+      if (years > 0) chunks.push(`${years} ${pluralRu(years, 'год', 'года', 'лет')}`);
+      if (months > 0) chunks.push(`${months} ${pluralRu(months, 'месяц', 'месяца', 'месяцев')}`);
+      if (!chunks.length) {
+        const days = Math.max(0, Math.floor((today - birth) / 86400000));
+        return `${days} ${pluralRu(days, 'день', 'дня', 'дней')}`;
+      }
+      return chunks.join(', ');
+    }
+
+    function getActivePet() {
+      if (!allPets.length) return null;
+      if (selectedPetId) {
+        const found = allPets.find((p) => p.id === selectedPetId);
+        if (found) return found;
+      }
+      selectedPetId = allPets[0].id;
+      return allPets[0];
+    }
+
+    function showToast(message, variant = 'info') {
+      const stack = document.getElementById('toast-container');
+      if (!stack) return;
+      const toast = document.createElement('div');
+      toast.className = `toast toast-${variant}`;
+      toast.innerHTML = `<span class="toast-msg">${escapeHtml(message)}</span><button class="toast-close" type="button" aria-label="Закрыть">${ICON_DELETE}</button>`;
+      const remove = () => {
+        toast.classList.add('toast-out');
+        setTimeout(() => toast.remove(), 160);
+      };
+      toast.querySelector('.toast-close').addEventListener('click', remove);
+      stack.appendChild(toast);
+      setTimeout(remove, 3200);
+    }
+
+    function showConfirm(title, message, confirmLabel = 'Удалить') {
+      return new Promise((resolve) => {
+        const modal = document.getElementById('app-modal');
+        modal.innerHTML = `
+          <div class="modal-panel">
+            <h3 class="modal-title">${escapeHtml(title)}</h3>
+            <p class="modal-text">${escapeHtml(message)}</p>
+            <div class="modal-actions">
+              <button type="button" class="btn btn-secondary" data-action="cancel">Отмена</button>
+              <button type="button" class="btn btn-danger" data-action="confirm">${escapeHtml(confirmLabel)}</button>
+            </div>
+          </div>
+        `;
+        const close = (val) => {
+          modal.style.display = 'none';
+          modal.innerHTML = '';
+          document.removeEventListener('keydown', onKey);
+          resolve(val);
+        };
+        const onKey = (e) => { if (e.key === 'Escape') close(false); };
+        document.addEventListener('keydown', onKey);
+        modal.onclick = (e) => { if (e.target === modal) close(false); };
+        modal.querySelector('[data-action="cancel"]').onclick = () => close(false);
+        modal.querySelector('[data-action="confirm"]').onclick = () => close(true);
+        modal.style.display = 'flex';
+      });
+    }
+
+    function showEditModal(title, fields) {
+      return new Promise((resolve) => {
+        const modal = document.getElementById('app-modal');
+        const fieldsHtml = fields.map((f) => {
+          const val = f.value ?? '';
+          let control = '';
+          if (f.type === 'textarea') {
+            control = `<textarea name="${escapeHtml(f.name)}" rows="3" placeholder="${escapeHtml(f.placeholder || '')}">${escapeHtml(val)}</textarea>`;
+          } else if (f.type === 'select') {
+            control = `<select name="${escapeHtml(f.name)}">${(f.options || []).map((o) => `<option value="${escapeHtml(o)}" ${o === val ? 'selected' : ''}>${escapeHtml(o)}</option>`).join('')}</select>`;
+          } else if (f.type === 'date' || f.type === 'time') {
+            const labelText = val ? (f.type === 'date' ? formatDisplayDate(val) : val) : (f.type === 'date' ? 'Выбрать дату' : 'Выбрать время');
+            control = `<input type="hidden" name="${escapeHtml(f.name)}" value="${escapeHtml(val)}"><button type="button" class="picker-trigger ${val ? '' : 'is-empty'}" data-picker-type="${f.type}" data-picker-name="${escapeHtml(f.name)}">${escapeHtml(labelText)}</button>`;
+          } else {
+            control = `<input type="${escapeHtml(f.type || 'text')}" name="${escapeHtml(f.name)}" value="${escapeHtml(val)}" placeholder="${escapeHtml(f.placeholder || '')}">`;
+          }
+          return `<label class="field-label">${escapeHtml(f.label)}${control}</label>`;
+        }).join('');
+
+        modal.innerHTML = `
+          <div class="modal-panel">
+            <h3 class="modal-title">${escapeHtml(title)}</h3>
+            <form id="app-edit-form">
+              ${fieldsHtml}
+              <div class="modal-actions">
+                <button type="button" class="btn btn-secondary" data-action="cancel">Отмена</button>
+                <button type="submit" class="btn">Сохранить</button>
+              </div>
+            </form>
+          </div>
+        `;
+        const close = (val) => {
+          modal.style.display = 'none';
+          modal.innerHTML = '';
+          document.removeEventListener('keydown', onKey);
+          resolve(val);
+        };
+        const onKey = (e) => { if (e.key === 'Escape') close(null); };
+        document.addEventListener('keydown', onKey);
+        modal.onclick = (e) => { if (e.target === modal) close(null); };
+        modal.querySelector('[data-action="cancel"]').onclick = () => close(null);
+
+        const form = modal.querySelector('#app-edit-form');
+        form.querySelectorAll('.picker-trigger').forEach((btn) => {
+          btn.onclick = async () => {
+            const name = btn.dataset.pickerName;
+            const type = btn.dataset.pickerType;
+            const hidden = form.elements[name];
+            const picked = type === 'date' ? await openDatePicker(hidden.value) : await openTimePicker(hidden.value);
+            if (picked === null) return;
+            hidden.value = picked;
+            btn.textContent = picked ? (type === 'date' ? formatDisplayDate(picked) : picked) : (type === 'date' ? 'Выбрать дату' : 'Выбрать время');
+            btn.classList.toggle('is-empty', !picked);
+          };
+        });
+        form.onsubmit = (e) => {
+          e.preventDefault();
+          const result = {};
+          for (const f of fields) {
+            const el = form.elements[f.name];
+            const v = el ? el.value.trim() : '';
+            if (f.required && !v) {
+              showToast(`Заполните поле «${f.label}»`, 'error');
+              if (el) el.focus();
+              return;
+            }
+            result[f.name] = v;
+          }
+          close(result);
+        };
+        modal.style.display = 'flex';
+        const firstInput = form.querySelector('input, textarea, select');
+        if (firstInput) firstInput.focus();
+      });
+    }
+
+    function openDatePicker(initialValue) {
+      return new Promise((resolve) => {
+        const modal = document.getElementById('picker-modal');
+        const today = getLocalToday();
+        let selected = initialValue || '';
+        let viewDate = selected ? new Date(selected + 'T12:00:00') : new Date();
+        if (isNaN(viewDate.getTime())) viewDate = new Date();
+        let viewYear = viewDate.getFullYear();
+        let viewMonth = viewDate.getMonth();
+
+        const close = (val) => {
+          modal.style.display = 'none';
+          modal.innerHTML = '';
+          document.removeEventListener('keydown', onKey);
+          resolve(val);
+        };
+        const onKey = (e) => { if (e.key === 'Escape') close(null); };
+        document.addEventListener('keydown', onKey);
+        modal.onclick = (e) => { if (e.target === modal) close(null); };
+
+        const render = () => {
+          const firstDay = new Date(viewYear, viewMonth, 1);
+          const startOffset = (firstDay.getDay() + 6) % 7;
+          const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
+          const cells = [];
+          for (let i = 0; i < startOffset; i++) cells.push('<span></span>');
+          for (let d = 1; d <= daysInMonth; d++) {
+            const iso = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+            const cls = ['cal-day'];
+            if (iso === today) cls.push('is-today');
+            if (iso === selected) cls.push('is-selected');
+            cells.push(`<button type="button" class="${cls.join(' ')}" data-date="${iso}">${d}</button>`);
+          }
+
+          modal.innerHTML = `
+            <div class="modal-panel picker-panel">
+              <div class="cal-head">
+                <button type="button" class="icon-btn" data-nav="-1" aria-label="Предыдущий месяц">‹</button>
+                <span class="cal-month">${MONTHS_RU[viewMonth]} ${viewYear}</span>
+                <button type="button" class="icon-btn" data-nav="1" aria-label="Следующий месяц">›</button>
+              </div>
+              <div class="cal-weekdays">${WEEKDAYS_RU.map((w) => `<span>${w}</span>`).join('')}</div>
+              <div class="cal-grid">${cells.join('')}</div>
+              <div class="cal-quick">
+                <button type="button" class="btn-compact btn-secondary-inline" data-quick="today">Сегодня</button>
+                <button type="button" class="btn-compact btn-secondary-inline" data-quick="tomorrow">Завтра</button>
+                <button type="button" class="btn-compact btn-danger-ghost" data-quick="clear">Очистить</button>
+              </div>
+              <button type="button" class="btn btn-secondary" data-action="cancel">Отмена</button>
+            </div>
+          `;
+
+          modal.querySelectorAll('[data-nav]').forEach((b) => {
+            b.onclick = () => {
+              viewMonth += Number(b.dataset.nav);
+              if (viewMonth < 0) { viewMonth = 11; viewYear--; }
+              if (viewMonth > 11) { viewMonth = 0; viewYear++; }
+              render();
+            };
+          });
+          modal.querySelectorAll('[data-date]').forEach((b) => {
+            b.onclick = () => close(b.dataset.date);
+          });
+          modal.querySelector('[data-quick="today"]').onclick = () => close(today);
+          modal.querySelector('[data-quick="tomorrow"]').onclick = () => {
+            const tm = new Date();
+            tm.setDate(tm.getDate() + 1);
+            close(`${tm.getFullYear()}-${String(tm.getMonth() + 1).padStart(2, '0')}-${String(tm.getDate()).padStart(2, '0')}`);
+          };
+          modal.querySelector('[data-quick="clear"]').onclick = () => close('');
+          modal.querySelector('[data-action="cancel"]').onclick = () => close(null);
+        };
+
+        render();
+        modal.style.display = 'flex';
+      });
+    }
+
+    function openTimePicker(initialValue) {
+      return new Promise((resolve) => {
+        const modal = document.getElementById('picker-modal');
+        const parts = (initialValue || '10:00').split(':');
+        let hour = Math.min(23, Math.max(0, parseInt(parts[0], 10) || 10));
+        let minute = Math.min(59, Math.max(0, parseInt(parts[1], 10) || 0));
+
+        const close = (val) => {
+          modal.style.display = 'none';
+          modal.innerHTML = '';
+          document.removeEventListener('keydown', onKey);
+          resolve(val);
+        };
+        const onKey = (e) => { if (e.key === 'Escape') close(null); };
+        document.addEventListener('keydown', onKey);
+        modal.onclick = (e) => { if (e.target === modal) close(null); };
+
+        const hrs = Array.from({ length: 24 }, (_, h) => {
+          const lbl = String(h).padStart(2, '0');
+          return `<button type="button" class="wheel-item ${h === hour ? 'is-active' : ''}" data-idx="${h}">${lbl}</button>`;
+        }).join('');
+        const mins = Array.from({ length: 60 }, (_, m) => {
+          const lbl = String(m).padStart(2, '0');
+          return `<button type="button" class="wheel-item ${m === minute ? 'is-active' : ''}" data-idx="${m}">${lbl}</button>`;
+        }).join('');
+
+        modal.innerHTML = `
+          <div class="modal-panel picker-panel">
+            <div class="time-head">
+              <h3 class="modal-title" style="margin:0;">Время</h3>
+              <span class="time-preview" id="wheel-time-preview">${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}</span>
+            </div>
+            <div class="wheel-labels">
+              <span>Часы</span>
+              <span></span>
+              <span>Минуты</span>
+            </div>
+            <div class="wheel-wrap">
+              <div class="wheel-highlight" aria-hidden="true"></div>
+              <div class="wheel-col" id="wheel-hours">${hrs}</div>
+              <div class="wheel-sep" aria-hidden="true">:</div>
+              <div class="wheel-col" id="wheel-mins">${mins}</div>
+            </div>
+            <div class="modal-actions">
+              <button type="button" class="btn btn-secondary" data-action="cancel">Отмена</button>
+              <button type="button" class="btn" data-action="ok">Готово</button>
+            </div>
+          </div>
+        `;
+
+        const hCol = modal.querySelector('#wheel-hours');
+        const mCol = modal.querySelector('#wheel-mins');
+        const preview = modal.querySelector('#wheel-time-preview');
+        const ITEM_H = 40;
+
+        const updatePreview = () => {
+          preview.textContent = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+        };
+
+        const bindWheel = (col, maxIdx, onChange) => {
+          let raf = 0;
+          col.addEventListener('scroll', () => {
+            if (raf) cancelAnimationFrame(raf);
+            raf = requestAnimationFrame(() => {
+              const idx = Math.min(maxIdx, Math.max(0, Math.round(col.scrollTop / ITEM_H)));
+              col.querySelectorAll('.wheel-item').forEach((el, i) => el.classList.toggle('is-active', i === idx));
+              onChange(idx);
+              updatePreview();
+            });
+          });
+          col.querySelectorAll('.wheel-item').forEach((btn) => {
+            btn.onclick = () => {
+              const idx = Number(btn.dataset.idx);
+              col.scrollTo({ top: idx * ITEM_H, behavior: 'smooth' });
+            };
+          });
+        };
+
+        bindWheel(hCol, 23, (idx) => { hour = idx; });
+        bindWheel(mCol, 59, (idx) => { minute = idx; });
+
+        modal.querySelector('[data-action="cancel"]').onclick = () => close(null);
+        modal.querySelector('[data-action="ok"]').onclick = () => close(`${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`);
+
+        modal.style.display = 'flex';
+        hCol.scrollTop = hour * ITEM_H;
+        mCol.scrollTop = minute * ITEM_H;
+      });
+    }
+
+    window.pickFieldDate = async (inputId, btnId) => {
+      const input = document.getElementById(inputId);
+      const btn = document.getElementById(btnId);
+      if (!input || !btn) return;
+      const picked = await openDatePicker(input.value);
+      if (picked === null) return;
+      input.value = picked;
+      btn.textContent = picked ? formatDisplayDate(picked) : 'Выбрать дату';
+      btn.classList.toggle('is-empty', !picked);
+    };
+
+    window.pickFieldTime = async (inputId, btnId) => {
+      const input = document.getElementById(inputId);
+      const btn = document.getElementById(btnId);
+      if (!input || !btn) return;
+      const picked = await openTimePicker(input.value);
+      if (picked === null) return;
+      input.value = picked;
+      btn.textContent = picked || 'Выбрать время';
+      btn.classList.toggle('is-empty', !picked);
+    };
+
+    function readCompressedPhoto(file) {
+      return new Promise((resolve, reject) => {
+        if (!file) return reject(new Error('Выберите фото'));
+        if (!file.type || !file.type.startsWith('image/')) {
+          return reject(new Error('Нужен файл изображения'));
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          const img = new Image();
+          img.onload = () => {
+            const maxSide = 960;
+            let w = img.width;
+            let h = img.height;
+            if (w > maxSide || h > maxSide) {
+              const ratio = Math.min(maxSide / w, maxSide / h);
+              w = Math.round(w * ratio);
+              h = Math.round(h * ratio);
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, w, h);
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+            if (dataUrl.length > 780000) {
+              reject(new Error('Фото слишком большое даже после сжатия'));
+              return;
+            }
+            resolve({ name: file.name, type: 'image/jpeg', dataUrl });
+          };
+          img.onerror = () => reject(new Error('Не удалось прочитать изображение'));
+          img.src = reader.result;
+        };
+        reader.onerror = () => reject(new Error('Ошибка чтения файла'));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function sendAppNotification(title, body, tag) {
+      if (!('Notification' in window) || Notification.permission !== 'granted') return;
+      try {
+        if ('serviceWorker' in navigator) {
+          const reg = await navigator.serviceWorker.ready;
+          if (reg && reg.showNotification) {
+            await reg.showNotification(title, {
+              body,
+              icon: './icon-192.png',
+              badge: './badge-96.png',
+              tag: tag || 'pet-reminder'
+            });
+            return;
+          }
+        }
+        new Notification(title, { body, icon: './icon-192.png', tag: tag || 'pet-reminder' });
+      } catch (e) {
+        console.log('Notification error', e);
+      }
+    }
+
+    function getNotifiedSet() {
+      try {
+        return new Set(JSON.parse(localStorage.getItem('pet-notified-keys') || '[]'));
+      } catch {
+        return new Set();
+      }
+    }
+
+    function saveNotifiedSet(set) {
+      localStorage.setItem('pet-notified-keys', JSON.stringify([...set].slice(-250)));
+    }
+
+    function checkPetReminders() {
+      if (!('Notification' in window) || Notification.permission !== 'granted') return;
+      const now = new Date();
+      const todayIso = getLocalToday();
+      const curDay = now.getDate();
+      const curMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      const curTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const notified = getNotifiedSet();
+      let changed = false;
+
+      allReminders.forEach((r) => {
+        if (r.is_done) return;
+        const rTime = r.time || '10:00';
+        if (curTime < rTime) return;
+        const petName = r.pet_name ? ` (${r.pet_name})` : '';
+
+        if (r.kind === 'monthly') {
+          if (Number(r.day_of_month) === curDay) {
+            const key = `m_${r.id}_${curMonthKey}`;
+            if (!notified.has(key)) {
+              sendAppNotification(`Напоминание${petName}`, `Каждое ${r.day_of_month}-е число: ${r.title}`, key);
+              notified.add(key);
+              changed = true;
+            }
+          }
+        } else if (r.kind === 'once') {
+          if (r.target_date && r.target_date <= todayIso) {
+            const key = `o_${r.id}_${r.target_date}`;
+            if (!notified.has(key)) {
+              sendAppNotification(`Напоминание${petName}`, `${formatDisplayDate(r.target_date)}: ${r.title}`, key);
+              notified.add(key);
+              changed = true;
+            }
+          }
+        }
+      });
+
+      if (changed) saveNotifiedSet(notified);
+    }
+
+    function startReminderLoop() {
+      if (reminderTimer) clearInterval(reminderTimer);
+      checkPetReminders();
+      reminderTimer = setInterval(checkPetReminders, 30000);
+    }
+
+    window.openNotifSettings = () => {
+      const modal = document.getElementById('app-modal');
+      const supported = 'Notification' in window;
+      const perm = supported ? Notification.permission : 'unsupported';
+      const permText = perm === 'granted' ? 'Включены' : perm === 'denied' ? 'Заблокированы в браузере' : perm === 'default' ? 'Не включены' : 'Не поддерживаются';
+
+      modal.innerHTML = `
+        <div class="modal-panel">
+          <h3 class="modal-title">Уведомления</h3>
+          <p class="modal-text">Статус: <strong>${permText}</strong>. Напоминания проверяются автоматически при открытом приложении.</p>
+          ${supported && perm !== 'granted' ? `<button type="button" class="btn" id="notif-req-btn" style="margin-bottom:8px;">Включить уведомления</button>` : ''}
+          ${supported && perm === 'granted' ? `<button type="button" class="btn btn-secondary" id="notif-test-btn" style="margin-bottom:8px;">Проверить уведомление</button>` : ''}
+          <button type="button" class="btn btn-secondary" id="notif-close-btn">Закрыть</button>
+        </div>
+      `;
+
+      const close = () => {
+        modal.style.display = 'none';
+        modal.innerHTML = '';
+        document.removeEventListener('keydown', onKey);
+      };
+      const onKey = (e) => { if (e.key === 'Escape') close(); };
+      document.addEventListener('keydown', onKey);
+      modal.onclick = (e) => { if (e.target === modal) close(); };
+
+      const reqBtn = modal.querySelector('#notif-req-btn');
+      if (reqBtn) {
+        reqBtn.onclick = async () => {
+          const res = await Notification.requestPermission();
+          showToast(res === 'granted' ? 'Уведомления включены' : 'Разрешение не выдано', res === 'granted' ? 'info' : 'error');
+          checkPetReminders();
+          window.openNotifSettings();
+        };
+      }
+      const testBtn = modal.querySelector('#notif-test-btn');
+      if (testBtn) {
+        testBtn.onclick = () => sendAppNotification('Питомцы', 'Тестовое напоминание работает', 'pet-test');
+      }
+      modal.querySelector('#notif-close-btn').onclick = close;
+      modal.style.display = 'flex';
+    };
+
+    function isStandalone() {
+      return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    }
+
+    function isIosSafari() {
+      const ua = navigator.userAgent;
+      return /iPhone|iPad|iPod/i.test(ua) && /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS/i.test(ua);
+    }
+
+    function updateInstallButtons() {
+      const show = !isStandalone() && (Boolean(deferredInstallPrompt) || isIosSafari());
+      document.querySelectorAll('.install-trigger').forEach((el) => {
+        el.classList.toggle('hidden', !show);
+      });
+    }
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      updateInstallButtons();
+    });
+
+    window.addEventListener('appinstalled', () => {
+      deferredInstallPrompt = null;
+      updateInstallButtons();
+    });
+
+    window.installPWA = async () => {
+      if (deferredInstallPrompt) {
+        deferredInstallPrompt.prompt();
+        const { outcome } = await deferredInstallPrompt.userChoice;
+        if (outcome === 'accepted') {
+          deferredInstallPrompt = null;
+          updateInstallButtons();
+        }
+        return;
+      }
+      if (isIosSafari()) {
+        const modal = document.getElementById('ios-install-modal');
+        if (modal) modal.style.display = 'flex';
+      }
+    };
+
+    window.closeIosInstallModal = () => {
+      const modal = document.getElementById('ios-install-modal');
+      if (modal) modal.style.display = 'none';
+    };
+
+    window.quickLogin = async () => {
+      const msg = document.getElementById('auth-msg');
+      msg.textContent = 'Вход...';
+      try {
+        await signInWithEmailAndPassword(auth, SHARED_EMAIL, SHARED_PASSWORD);
+        msg.textContent = '';
+      } catch (e) {
+        msg.textContent = 'Ошибка входа: ' + e.message;
+      }
+    };
+
+    window.signOutUser = async () => {
+      await signOut(auth);
+    };
+
+    window.toggleTheme = () => {
+      const isLight = document.body.classList.toggle('light');
+      localStorage.setItem('byt-theme', isLight ? 'light' : 'dark');
+      const meta = document.getElementById('meta-theme-color');
+      if (meta) meta.setAttribute('content', isLight ? '#fdfbf7' : '#1c1a18');
+    };
+
+    window.showTab = (tab) => {
+      document.querySelectorAll('.nav-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.tab === tab);
+      });
+      loadTab(tab);
+    };
+
+    function loadTab(tab) {
+      clearTabListener();
+      const content = document.getElementById('content');
+      content.innerHTML = '<div class="state-msg">Загрузка...</div>';
+      if (tab === 'pets') renderPetsTab();
+      else if (tab === 'weight') renderWeightTab();
+      else if (tab === 'reminders') renderRemindersTab();
+      else if (tab === 'photos') renderPhotosTab();
+      else if (tab === 'report') renderReportTab();
+    }
+
+    async function recalculatePetWeights(petId) {
+      const snap = await getDocs(collection(db, 'weight_logs'));
+      const petLogs = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .filter((w) => w.pet_id === petId)
+        .sort((a, b) => {
+          const dk = (a.date || '').localeCompare(b.date || '');
+          if (dk !== 0) return dk;
+          const ak = a.created_at?.seconds || 0;
+          const bk = b.created_at?.seconds || 0;
+          return ak - bk;
+        });
+
+      let prevWeight = null;
+      for (const entry of petLogs) {
+        const wNum = Number(entry.weight);
+        const diff = prevWeight === null ? null : Math.round((wNum - prevWeight) * 1000) / 1000;
+        await updateDoc(doc(db, 'weight_logs', entry.id), { diff });
+        prevWeight = wNum;
+      }
+
+      if (petLogs.length) {
+        const latest = Number(petLogs[petLogs.length - 1].weight);
+        await updateDoc(doc(db, 'pets', petId), { current_weight: latest });
+      }
+    }
+
+    function petSelectorHtml(onchangeFn) {
+      if (!allPets.length) return '';
+      const active = getActivePet();
+      return `
+        <select onchange="${onchangeFn}(this.value)">
+          ${allPets.map((p) => `<option value="${escapeHtml(p.id)}" ${active && p.id === active.id ? 'selected' : ''}>Питомец: ${escapeHtml(p.name)} (${escapeHtml(formatKg(p.current_weight))})</option>`).join('')}
+        </select>
+      `;
+    }
+
+    window.selectActivePet = (id) => {
+      selectedPetId = id;
+      const activeTab = document.querySelector('.nav-btn.active')?.dataset.tab || 'pets';
+      loadTab(activeTab);
+    };
+
+    // --- 1. ПИТОМЦЫ И ПРОФИЛЬ ---
+    function renderPetsTab() {
+      const active = getActivePet();
+      const content = document.getElementById('content');
+      content.innerHTML = `
+        <div class="page-head">
+          <h2 class="page-title">Питомцы</h2>
+          <p class="page-sub">Профиль, возраст и актуальный вес</p>
+        </div>
+
+        ${active ? `
+          <div class="card">
+            <div class="card-head">
+              <h3>Активный питомец: ${escapeHtml(active.name)}</h3>
+              <button type="button" class="btn-compact btn-secondary-inline" onclick="editPet('${escapeHtml(active.id)}')">Изменить</button>
+            </div>
+            <div class="stat-grid" style="grid-template-columns: 1fr 1fr;">
+              <div class="stat-cell">
+                <span class="stat-label">Возраст</span>
+                <strong class="stat-value stat-accent" style="font-size:20px;">${escapeHtml(calcAge(active.birth_date))}</strong>
+                <span class="meta-mono">д.р. ${escapeHtml(formatDisplayDate(active.birth_date))}</span>
+              </div>
+              <div class="stat-cell">
+                <span class="stat-label">Актуальный вес</span>
+                <strong class="stat-value" style="font-size:22px;">${escapeHtml(formatKg(active.current_weight))}</strong>
+                <span class="meta-mono">по данным журнала</span>
+              </div>
+            </div>
+          </div>
+        ` : ''}
+
+        <div class="card">
+          <div class="card-head"><h3>Добавить питомца</h3></div>
+          <input id="pet-name" placeholder="Кличка">
+          <div class="field-row">
+            <input type="hidden" id="pet-birth" value="">
+            <button type="button" id="pet-birth-btn" class="picker-trigger is-empty" onclick="pickFieldDate('pet-birth', 'pet-birth-btn')">День рождения</button>
+            <input id="pet-weight" placeholder="Вес, кг (например 4.2)">
+          </div>
+          <button type="button" class="btn" onclick="addPet(this)">Добавить питомца</button>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>Все питомцы</h3>
+            <span class="meta-mono">${allPets.length}</span>
+          </div>
+          ${allPets.length ? allPets.map((p) => {
+            const isSel = active && p.id === active.id;
+            return `
+              <div class="item item-col">
+                <div class="item-top">
+                  <strong class="row-title" onclick="editPet('${escapeHtml(p.id)}')">${isSel ? '● ' : ''}${escapeHtml(p.name)}</strong>
+                  <div class="row-actions">
+                    ${!isSel ? `<button type="button" class="btn-compact btn-secondary-inline" onclick="selectActivePet('${escapeHtml(p.id)}')">Выбрать</button>` : ''}
+                    <button type="button" class="btn-compact btn-secondary-inline" onclick="editPet('${escapeHtml(p.id)}')">Изменить</button>
+                    <button type="button" class="icon-btn-del" onclick="deletePet('${escapeHtml(p.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+                  </div>
+                </div>
+                <div class="row-meta">
+                  <span>Возраст: <strong>${escapeHtml(calcAge(p.birth_date))}</strong></span>
+                  <span class="meta-mono">д.р. ${escapeHtml(formatDisplayDate(p.birth_date))}</span>
+                  <span class="meta-mono">вес: ${escapeHtml(formatKg(p.current_weight))}</span>
+                </div>
+              </div>
+            `;
+          }).join('') : '<p class="empty-note">Пока нет питомцев. Добавьте первого выше.</p>'}
+        </div>
+      `;
+    }
+
+    window.addPet = async (btn) => {
+      const name = document.getElementById('pet-name').value.trim();
+      const birthDate = document.getElementById('pet-birth').value;
+      const weight = parseWeight(document.getElementById('pet-weight').value);
+      if (!name) return showToast('Введите кличку', 'error');
+      if (!birthDate) return showToast('Выберите день рождения', 'error');
+      if (weight === null) return showToast('Введите корректный вес', 'error');
+
+      if (btn) { btn.disabled = true; btn.textContent = 'Сохраняем...'; }
+      try {
+        const ref = await addDoc(collection(db, 'pets'), {
+          name,
+          birth_date: birthDate,
+          current_weight: weight,
+          created_at: serverTimestamp()
+        });
+        await addDoc(collection(db, 'weight_logs'), {
+          pet_id: ref.id,
+          pet_name: name,
+          date: getLocalToday(),
+          weight,
+          diff: null,
+          created_at: serverTimestamp()
+        });
+        selectedPetId = ref.id;
+        document.getElementById('pet-name').value = '';
+        document.getElementById('pet-birth').value = '';
+        document.getElementById('pet-weight').value = '';
+        const bBtn = document.getElementById('pet-birth-btn');
+        if (bBtn) { bBtn.textContent = 'День рождения'; bBtn.classList.add('is-empty'); }
+        showToast('Питомец добавлен', 'info');
+      } catch (e) {
+        showToast('Ошибка: ' + e.message, 'error');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Добавить питомца'; }
+      }
+    };
+
+    window.editPet = async (id) => {
+      const p = allPets.find((item) => item.id === id);
+      if (!p) return;
+      const res = await showEditModal('Изменить данные питомца', [
+        { name: 'name', label: 'Кличка', type: 'text', value: p.name || '', required: true },
+        { name: 'birth_date', label: 'День рождения', type: 'date', value: p.birth_date || '', required: true },
+        { name: 'current_weight', label: 'Текущий вес, кг', type: 'text', value: String(p.current_weight ?? ''), required: true }
+      ]);
+      if (!res) return;
+      const w = parseWeight(res.current_weight);
+      if (w === null) return showToast('Некорректный вес', 'error');
+      await updateDoc(doc(db, 'pets', id), {
+        name: res.name,
+        birth_date: res.birth_date,
+        current_weight: w
+      });
+      showToast('Профиль обновлен', 'info');
+    };
+
+    window.deletePet = async (id) => {
+      if (!await showConfirm('Удалить питомца', 'Профиль питомца будет удален.')) return;
+      await deleteDoc(doc(db, 'pets', id));
+      if (selectedPetId === id) selectedPetId = '';
+      showToast('Питомец удален', 'info');
+    };
+
+    // --- 2. УЧЕТ ВЕСА ---
+    function renderWeightTab() {
+      const active = getActivePet();
+      const content = document.getElementById('content');
+      if (!active) {
+        content.innerHTML = `<div class="card"><p class="empty-note">Сначала добавьте питомца во вкладке «Питомцы».</p></div>`;
+        return;
+      }
+
+      const petLogs = allWeights
+        .filter((w) => w.pet_id === active.id)
+        .sort((a, b) => {
+          const dk = (b.date || '').localeCompare(a.date || '');
+          if (dk !== 0) return dk;
+          return (b.created_at?.seconds || 0) - (a.created_at?.seconds || 0);
+        });
+
+      content.innerHTML = `
+        <div class="page-head">
+          <h2 class="page-title">Учет веса</h2>
+          <p class="page-sub">${escapeHtml(active.name)} · актуальный вес ${escapeHtml(formatKg(active.current_weight))}</p>
+        </div>
+
+        <div class="card">
+          ${petSelectorHtml('selectActivePet')}
+          <div class="field-row">
+            <input type="hidden" id="w-date" value="${getLocalToday()}">
+            <button type="button" id="w-date-btn" class="picker-trigger" onclick="pickFieldDate('w-date', 'w-date-btn')">${formatDisplayDate(getLocalToday())}</button>
+            <input id="w-val" placeholder="Вес, кг (например 4.35)">
+          </div>
+          <button type="button" class="btn" onclick="addWeightLog(this)">Записать замер</button>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>Журнал взвешиваний</h3>
+            <span class="meta-mono">Дата · Вес · Разница</span>
+          </div>
+          ${petLogs.length ? petLogs.map((item) => {
+            const diffStr = formatDiff(item.diff);
+            const diffClass = Number(item.diff) > 0 ? 'diff-pos' : (Number(item.diff) < 0 ? 'diff-neg' : '');
+            return `
+              <div class="item">
+                <div class="row-main">
+                  <div class="weight-line">
+                    <span class="meta-mono">${escapeHtml(formatDisplayDate(item.date))}</span>
+                    <strong>${escapeHtml(formatKg(item.weight))}</strong>
+                    <span class="meta-mono ${diffClass}">(${escapeHtml(diffStr)})</span>
+                  </div>
+                </div>
+                <button type="button" class="icon-btn-del" onclick="deleteWeightLog('${escapeHtml(item.id)}', '${escapeHtml(active.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+              </div>
+            `;
+          }).join('') : '<p class="empty-note">Замеров веса пока нет.</p>'}
+        </div>
+      `;
+    }
+
+    window.addWeightLog = async (btn) => {
+      const active = getActivePet();
+      if (!active) return;
+      const logDate = document.getElementById('w-date').value;
+      const weight = parseWeight(document.getElementById('w-val').value);
+      if (!logDate) return showToast('Выберите дату замера', 'error');
+      if (weight === null) return showToast('Введите корректный вес', 'error');
+
+      if (btn) { btn.disabled = true; btn.textContent = 'Сохраняем...'; }
+      try {
+        await addDoc(collection(db, 'weight_logs'), {
+          pet_id: active.id,
+          pet_name: active.name,
+          date: logDate,
+          weight,
+          diff: null,
+          created_at: serverTimestamp()
+        });
+        await recalculatePetWeights(active.id);
+        document.getElementById('w-val').value = '';
+        showToast('Замер добавлен', 'info');
+      } catch (e) {
+        showToast('Ошибка: ' + e.message, 'error');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Записать замер'; }
+      }
+    };
+
+    window.deleteWeightLog = async (logId, petId) => {
+      if (!await showConfirm('Удалить замер', 'Запись будет удалена из журнала веса.')) return;
+      await deleteDoc(doc(db, 'weight_logs', logId));
+      await recalculatePetWeights(petId);
+      showToast('Замер удален', 'info');
+    };
+
+    // --- 3. НАПОМИНАНИЯ (РЕГУЛЯРНЫЕ И РАЗОВЫЕ) ---
+    function renderRemindersTab() {
+      const content = document.getElementById('content');
+      const daysOpts = Array.from({ length: 28 }, (_, i) => i + 1);
+
+      const sorted = [...allReminders].sort((a, b) => {
+        if (Boolean(a.is_done) !== Boolean(b.is_done)) return a.is_done ? 1 : -1;
+        if (a.kind !== b.kind) return a.kind === 'monthly' ? -1 : 1;
+        return (a.target_date || '').localeCompare(b.target_date || '');
+      });
+
+      content.innerHTML = `
+        <div class="page-head">
+          <h2 class="page-title">Напоминания</h2>
+          <p class="page-sub">Регулярные по числу месяца и разовые по дате</p>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>Новое регулярное (ежемесячно)</h3></div>
+          <input id="rem-m-title" placeholder="Например: стричь когти или взвесить">
+          <div class="field-row">
+            <select id="rem-m-day">
+              ${daysOpts.map((d) => `<option value="${d}" ${d === 10 ? 'selected' : ''}>Каждое ${d}-е число</option>`).join('')}
+            </select>
+            <input type="hidden" id="rem-m-time" value="10:00">
+            <button type="button" id="rem-m-time-btn" class="picker-trigger" onclick="pickFieldTime('rem-m-time', 'rem-m-time-btn')">10:00</button>
+          </div>
+          <button type="button" class="btn" onclick="addMonthlyReminder(this)">Добавить регулярное</button>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>Новое разовое (на дату)</h3></div>
+          <input id="rem-o-title" placeholder="Например: визит к ветеринару или конец таблеток">
+          <div class="field-row">
+            <input type="hidden" id="rem-o-date" value="">
+            <button type="button" id="rem-o-date-btn" class="picker-trigger is-empty" onclick="pickFieldDate('rem-o-date', 'rem-o-date-btn')">Выбрать дату</button>
+            <input type="hidden" id="rem-o-time" value="10:00">
+            <button type="button" id="rem-o-time-btn" class="picker-trigger" onclick="pickFieldTime('rem-o-time', 'rem-o-time-btn')">10:00</button>
+          </div>
+          <button type="button" class="btn btn-secondary" style="margin-top:0;" onclick="addOnceReminder(this)">Добавить разовое</button>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>Список напоминаний</h3>
+            <span class="meta-mono">${sorted.length}</span>
+          </div>
+          ${sorted.length ? sorted.map((r) => {
+            const whenLabel = r.kind === 'monthly'
+              ? `🔁 Каждое ${r.day_of_month}-е число · ${r.time || '10:00'}`
+              : `📌 ${formatDisplayDate(r.target_date)} · ${r.time || '10:00'}`;
+            return `
+              <div class="item">
+                <input class="check" type="checkbox" ${r.is_done ? 'checked' : ''} onchange="toggleReminder('${escapeHtml(r.id)}', this.checked)">
+                <div class="row-main">
+                  <div class="row-title ${r.is_done ? 'is-done' : ''}">${escapeHtml(r.title)}</div>
+                  <div class="row-meta">
+                    <span class="meta-mono">${escapeHtml(whenLabel)}</span>
+                    ${r.pet_name ? `<span>${escapeHtml(r.pet_name)}</span>` : ''}
+                  </div>
+                </div>
+                <button type="button" class="icon-btn-del" onclick="deleteReminder('${escapeHtml(r.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+              </div>
+            `;
+          }).join('') : '<p class="empty-note">Напоминаний пока нет.</p>'}
+        </div>
+      `;
+    }
+
+    window.addMonthlyReminder = async (btn) => {
+      const title = document.getElementById('rem-m-title').value.trim();
+      const dayOfMonth = Number(document.getElementById('rem-m-day').value);
+      const time = document.getElementById('rem-m-time').value || '10:00';
+      if (!title) return showToast('Введите текст напоминания', 'error');
+      const active = getActivePet();
+
+      if (btn) { btn.disabled = true; btn.textContent = 'Сохраняем...'; }
+      try {
+        await addDoc(collection(db, 'reminders'), {
+          kind: 'monthly',
+          day_of_month: dayOfMonth,
+          target_date: null,
+          time,
+          title,
+          pet_id: active ? active.id : null,
+          pet_name: active ? active.name : '',
+          is_done: false,
+          created_at: serverTimestamp()
+        });
+        document.getElementById('rem-m-title').value = '';
+        showToast('Регулярное напоминание добавлено', 'info');
+      } catch (e) {
+        showToast('Ошибка: ' + e.message, 'error');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Добавить регулярное'; }
+      }
+    };
+
+    window.addOnceReminder = async (btn) => {
+      const title = document.getElementById('rem-o-title').value.trim();
+      const targetDate = document.getElementById('rem-o-date').value;
+      const time = document.getElementById('rem-o-time').value || '10:00';
+      if (!title) return showToast('Введите текст напоминания', 'error');
+      if (!targetDate) return showToast('Выберите дату', 'error');
+      const active = getActivePet();
+
+      if (btn) { btn.disabled = true; btn.textContent = 'Сохраняем...'; }
+      try {
+        await addDoc(collection(db, 'reminders'), {
+          kind: 'once',
+          day_of_month: null,
+          target_date: targetDate,
+          time,
+          title,
+          pet_id: active ? active.id : null,
+          pet_name: active ? active.name : '',
+          is_done: false,
+          created_at: serverTimestamp()
+        });
+        document.getElementById('rem-o-title').value = '';
+        document.getElementById('rem-o-date').value = '';
+        const dBtn = document.getElementById('rem-o-date-btn');
+        if (dBtn) { dBtn.textContent = 'Выбрать дату'; dBtn.classList.add('is-empty'); }
+        showToast('Разовое напоминание добавлено', 'info');
+      } catch (e) {
+        showToast('Ошибка: ' + e.message, 'error');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Добавить разовое'; }
+      }
+    };
+
+    window.toggleReminder = async (id, done) => {
+      await updateDoc(doc(db, 'reminders', id), { is_done: done });
+    };
+
+    window.deleteReminder = async (id) => {
+      if (!await showConfirm('Удалить напоминание', 'Напоминание будет удалено.')) return;
+      await deleteDoc(doc(db, 'reminders', id));
+      showToast('Напоминание удалено', 'info');
+    };
+
+    // --- 4. ФОТО-ДНЕВНИК (ДИНАМИКА) ---
+    function renderPhotosTab() {
+      const active = getActivePet();
+      const content = document.getElementById('content');
+      if (!active) {
+        content.innerHTML = `<div class="card"><p class="empty-note">Сначала добавьте питомца во вкладке «Питомцы».</p></div>`;
+        return;
+      }
+
+      const petPhotos = allPhotos
+        .filter((ph) => ph.pet_id === active.id)
+        .sort((a, b) => {
+          const dk = (a.photo_date || '').localeCompare(b.photo_date || '');
+          if (dk !== 0) return dk;
+          return (a.created_at?.seconds || 0) - (b.created_at?.seconds || 0);
+        });
+
+      content.innerHTML = `
+        <div class="page-head">
+          <h2 class="page-title">Фото-дневник</h2>
+          <p class="page-sub">Динамика состояния: ${escapeHtml(active.name)}</p>
+        </div>
+
+        <div class="card">
+          ${petSelectorHtml('selectActivePet')}
+          <div class="field-row">
+            <input type="hidden" id="ph-date" value="${getLocalToday()}">
+            <button type="button" id="ph-date-btn" class="picker-trigger" onclick="pickFieldDate('ph-date', 'ph-date-btn')">${formatDisplayDate(getLocalToday())}</button>
+            <input id="ph-note" placeholder="Подпись (например: зуб, день 5)">
+          </div>
+          <label class="file-picker">
+            <input id="ph-file" type="file" accept="image/*" onchange="onPetPhotoSelected(this)">
+            <span id="ph-file-label">Выбрать фото</span>
+          </label>
+          <button type="button" class="btn" onclick="addPetPhoto(this)">Сохранить фото в дневник</button>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>Хронология снимков</h3>
+            <span class="meta-mono">${petPhotos.length}</span>
+          </div>
+          ${petPhotos.length ? petPhotos.map((ph, idx) => `
+            <div class="item item-col">
+              <div class="item-top">
+                <span class="meta-mono">#${idx + 1} · ${escapeHtml(formatDisplayDate(ph.photo_date))}</span>
+                <button type="button" class="icon-btn-del" onclick="deletePetPhoto('${escapeHtml(ph.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+              </div>
+              ${ph.note ? `<div class="row-title" style="cursor:default;">${escapeHtml(ph.note)}</div>` : ''}
+              ${ph.dataUrl ? `<a href="${ph.dataUrl}" download="pet-photo-${idx + 1}.jpg" class="event-photo-wrap"><img src="${ph.dataUrl}" alt="${escapeHtml(ph.note || active.name)}" class="event-photo"></a>` : ''}
+            </div>
+          `).join('') : '<p class="empty-note">Фотографий для этого питомца пока нет.</p>'}
+        </div>
+      `;
+    }
+
+    window.onPetPhotoSelected = (input) => {
+      const lbl = document.getElementById('ph-file-label');
+      if (!lbl) return;
+      lbl.textContent = input.files && input.files[0] ? input.files[0].name : 'Выбрать фото';
+    };
+
+    window.addPetPhoto = async (btn) => {
+      const active = getActivePet();
+      if (!active) return;
+      const photoDate = document.getElementById('ph-date').value || getLocalToday();
+      const note = document.getElementById('ph-note').value.trim();
+      const fileInput = document.getElementById('ph-file');
+      const file = fileInput && fileInput.files ? fileInput.files[0] : null;
+      if (!file) return showToast('Выберите фотографию', 'error');
+
+      if (btn) { btn.disabled = true; btn.textContent = 'Загружаем...'; }
+      try {
+        const compressed = await readCompressedPhoto(file);
+        await addDoc(collection(db, 'pet_photos'), {
+          pet_id: active.id,
+          pet_name: active.name,
+          photo_date: photoDate,
+          note,
+          dataUrl: compressed.dataUrl,
+          created_at: serverTimestamp()
+        });
+        document.getElementById('ph-note').value = '';
+        if (fileInput) fileInput.value = '';
+        const lbl = document.getElementById('ph-file-label');
+        if (lbl) lbl.textContent = 'Выбрать фото';
+        showToast('Фото добавлено в дневник', 'info');
+      } catch (e) {
+        showToast('Ошибка: ' + e.message, 'error');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Сохранить фото в дневник'; }
+      }
+    };
+
+    window.deletePetPhoto = async (id) => {
+      if (!await showConfirm('Удалить фото', 'Фото-запись будет удалена.')) return;
+      await deleteDoc(doc(db, 'pet_photos', id));
+      showToast('Фото удалено', 'info');
+    };
+
+    // --- 5. ОТЧЕТ ЗА ДАТЫ ---
+    function renderReportTab() {
+      const active = getActivePet();
+      const content = document.getElementById('content');
+      if (!active) {
+        content.innerHTML = `<div class="card"><p class="empty-note">Сначала добавьте питомца во вкладке «Питомцы».</p></div>`;
+        return;
+      }
+
+      const defaultStart = `${getLocalToday().slice(0, 8)}01`;
+      const defaultEnd = getLocalToday();
+
+      content.innerHTML = `
+        <div class="page-head">
+          <h2 class="page-title">Отчет за даты</h2>
+          <p class="page-sub">Динамика веса и фото за выбранный период</p>
+        </div>
+
+        <div class="card">
+          ${petSelectorHtml('selectActivePet')}
+          <div class="field-row">
+            <input type="hidden" id="rep-from" value="${defaultStart}">
+            <button type="button" id="rep-from-btn" class="picker-trigger" onclick="pickFieldDate('rep-from', 'rep-from-btn')">С ${formatDisplayDate(defaultStart)}</button>
+            <input type="hidden" id="rep-to" value="${defaultEnd}">
+            <button type="button" id="rep-to-btn" class="picker-trigger" onclick="pickFieldDate('rep-to', 'rep-to-btn')">По ${formatDisplayDate(defaultEnd)}</button>
+          </div>
+          <button type="button" class="btn" onclick="buildPetReport()">Сформировать отчет</button>
+        </div>
+
+        <div id="report-result"></div>
+      `;
+
+      window.buildPetReport();
+    }
+
+    window.buildPetReport = () => {
+      const active = getActivePet();
+      const box = document.getElementById('report-result');
+      if (!active || !box) return;
+
+      let fromIso = document.getElementById('rep-from').value;
+      let toIso = document.getElementById('rep-to').value;
+      if (!fromIso || !toIso) {
+        box.innerHTML = `<div class="card"><p class="empty-note">Выберите обе даты периода.</p></div>`;
+        return;
+      }
+      if (fromIso > toIso) {
+        const tmp = fromIso;
+        fromIso = toIso;
+        toIso = tmp;
+      }
+
+      const weightsInRange = allWeights
+        .filter((w) => w.pet_id === active.id && w.date >= fromIso && w.date <= toIso)
+        .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+
+      const photosInRange = allPhotos
+        .filter((ph) => ph.pet_id === active.id && (ph.photo_date || '') >= fromIso && (ph.photo_date || '') <= toIso)
+        .sort((a, b) => (a.photo_date || '').localeCompare(b.photo_date || ''));
+
+      let periodDeltaText = 'нет данных';
+      if (weightsInRange.length >= 2) {
+        const firstW = Number(weightsInRange[0].weight);
+        const lastW = Number(weightsInRange[weightsInRange.length - 1].weight);
+        const delta = Math.round((lastW - firstW) * 1000) / 1000;
+        periodDeltaText = delta > 0 ? `+${delta} кг` : `${delta} кг`;
+      } else if (weightsInRange.length === 1) {
+        periodDeltaText = '1 замер';
+      }
+
+      box.innerHTML = `
+        <div class="card">
+          <div class="card-head">
+            <h3>${escapeHtml(active.name)}: ${escapeHtml(formatDisplayDate(fromIso))} — ${escapeHtml(formatDisplayDate(toIso))}</h3>
+            <span class="meta-mono">Итог: ${escapeHtml(periodDeltaText)}</span>
+          </div>
+
+          <div class="time-section-label">Замеры веса (${weightsInRange.length})</div>
+          ${weightsInRange.length ? weightsInRange.map((w) => `
+            <div class="item">
+              <span class="meta-mono">${escapeHtml(formatDisplayDate(w.date))}</span>
+              <strong>${escapeHtml(formatKg(w.weight))}</strong>
+              <span class="meta-mono">(${escapeHtml(formatDiff(w.diff))})</span>
+            </div>
+          `).join('') : '<p class="empty-note">Замеров веса за выбранный период нет.</p>'}
+
+          <div class="time-section-label" style="margin-top:14px;">Фото-заметки (${photosInRange.length})</div>
+          ${photosInRange.length ? photosInRange.map((ph, idx) => `
+            <div class="item item-col">
+              <div class="meta-mono">#${idx + 1} · ${escapeHtml(formatDisplayDate(ph.photo_date))}</div>
+              ${ph.note ? `<div class="row-title" style="cursor:default;">${escapeHtml(ph.note)}</div>` : ''}
+              ${ph.dataUrl ? `<img src="${ph.dataUrl}" alt="${escapeHtml(ph.note || active.name)}" class="event-photo" style="margin-top:6px;">` : ''}
+            </div>
+          `).join('') : '<p class="empty-note">Фото за выбранный период нет.</p>'}
+        </div>
+      `;
+    };
+
+    function bindAllCollections() {
+      stopBackgroundListeners();
+
+      unsubPets = onSnapshot(query(collection(db, 'pets'), orderBy('created_at', 'asc')), (snap) => {
+        allPets = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        const curTab = document.querySelector('.nav-btn.active')?.dataset.tab || 'pets';
+        if (curTab === 'pets' || curTab === 'weight' || curTab === 'photos' || curTab === 'report') {
+          loadTab(curTab);
+        }
+      });
+
+      unsubWeights = onSnapshot(collection(db, 'weight_logs'), (snap) => {
+        allWeights = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        const curTab = document.querySelector('.nav-btn.active')?.dataset.tab;
+        if (curTab === 'weight') renderWeightTab();
+        else if (curTab === 'report') window.buildPetReport?.();
+      });
+
+      unsubReminders = onSnapshot(collection(db, 'reminders'), (snap) => {
+        allReminders = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        checkPetReminders();
+        const curTab = document.querySelector('.nav-btn.active')?.dataset.tab;
+        if (curTab === 'reminders') renderRemindersTab();
+      });
+
+      unsubPhotos = onSnapshot(collection(db, 'pet_photos'), (snap) => {
+        allPhotos = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        const curTab = document.querySelector('.nav-btn.active')?.dataset.tab;
+        if (curTab === 'photos') renderPhotosTab();
+        else if (curTab === 'report') window.buildPetReport?.();
+      });
+    }
+
+    onAuthStateChanged(auth, (user) => {
+      if (user) {
+        document.getElementById('auth').classList.add('hidden');
+        document.getElementById('app').classList.remove('hidden');
+        bindAllCollections();
+        window.showTab('pets');
+        startReminderLoop();
+      } else {
+        clearTabListener();
+        stopBackgroundListeners();
+        if (reminderTimer) { clearInterval(reminderTimer); reminderTimer = null; }
+        document.getElementById('auth').classList.remove('hidden');
+        document.getElementById('app').classList.add('hidden');
+      }
+    });
+
+    updateInstallButtons();
+
+    if ('serviceWorker' in navigator) {
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      let refreshing = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (hadController && !refreshing) {
+          refreshing = true;
+          window.location.reload();
+        }
+      });
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
+        .then((reg) => reg.update())
+        .catch(() => {});
+    }
+  </script>
+  <style>
+    :root {
+      --bg: #161513;
+      --surface: #1c1a18;
+      --surface-raised: #262421;
+      --border: rgba(239, 233, 222, 0.08);
+      --border-strong: rgba(239, 233, 222, 0.14);
+      --text: #efe9de;
+      --text-secondary: #aaa398;
+      --text-muted: #8a847a;
+      --accent: #d97706;
+      --accent-soft: rgba(217, 119, 6, 0.14);
+      --btn-bg: #efe9de;
+      --btn-text: #161513;
+      --positive: #4cc38a;
+      --red: #e5484d;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .light {
+      --bg: #f7f4ee;
+      --surface: #fdfbf7;
+      --surface-raised: #efe9df;
+      --border: rgba(31, 27, 22, 0.08);
+      --border-strong: rgba(31, 27, 22, 0.14);
+      --text: #1f1b16;
+      --text-secondary: #5e554a;
+      --text-muted: #7b7266;
+      --accent: #b45309;
+      --accent-soft: rgba(180, 83, 9, 0.1);
+      --btn-bg: #1f1b16;
+      --btn-text: #fdfbf7;
+      --positive: #16a34a;
+      --red: #dc2626;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Instrument Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 15px;
+      line-height: 1.45;
+      min-height: 100vh;
+      padding-bottom: 84px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, select, textarea { font-family: inherit; }
+    button, a { -webkit-tap-highlight-color: transparent; }
+    button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 100;
+    }
+
+    .header-inner {
+      max-width: 560px;
+      margin: 0 auto;
+      height: 56px;
+      padding: 0 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .brand { display: flex; align-items: center; gap: 8px; }
+    .brand svg { color: var(--accent); flex-shrink: 0; }
+    .brand h1 { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
+    .header-actions { display: flex; align-items: center; gap: 8px; }
+
+    .icon-btn {
+      height: 32px;
+      padding: 0 10px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--surface-raised);
+      color: var(--text-secondary);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .icon-btn:hover { color: var(--text); }
+    .icon-btn-accent { border-color: var(--border-strong); color: var(--accent); }
+
+    .content { max-width: 560px; margin: 0 auto; padding: 16px; }
+    .page-head { margin-bottom: 16px; }
+    .page-title { font-size: 28px; font-weight: 500; line-height: 1.15; letter-spacing: -0.02em; }
+    .page-sub { font-size: 14px; color: var(--text-secondary); margin-top: 4px; }
+
+    .card {
+      background: var(--surface);
+      border-radius: 16px;
+      padding: 20px;
+      margin-bottom: 16px;
+      border: 1px solid var(--border);
+    }
+
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .card-head h3 { font-size: 15px; font-weight: 500; color: var(--text); }
+
+    .meta-mono {
+      font-family: 'JetBrains Mono', ui-monospace, monospace;
+      font-size: 12px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .diff-pos { color: var(--positive); }
+    .diff-neg { color: var(--red); }
+
+    .stat-grid { display: grid; gap: 12px; }
+    .stat-cell {
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .stat-label { font-size: 13px; color: var(--text-secondary); }
+    .stat-value { font-weight: 500; line-height: 1.15; font-variant-numeric: tabular-nums; }
+    .stat-accent { color: var(--accent); }
+
+    .item {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .item:last-child { border-bottom: none; padding-bottom: 0; }
+    .item-col { flex-direction: column; align-items: stretch; gap: 6px; }
+    .item-top { display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 8px; }
+    .row-actions { display: flex; align-items: center; gap: 6px; }
+
+    .check {
+      width: 20px;
+      height: 20px;
+      flex-shrink: 0;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .row-main { flex: 1; min-width: 0; }
+    .row-title { font-size: 15px; font-weight: 500; color: var(--text); cursor: pointer; word-break: break-word; }
+    .row-title.is-done { text-decoration: line-through; color: var(--text-muted); }
+    .row-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+    .weight-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
+
+    .icon-btn-del {
+      background: none;
+      border: none;
+      color: var(--text-muted);
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+    .icon-btn-del:hover { color: var(--red); background: var(--surface-raised); }
+
+    input:not([type="checkbox"]), select, textarea {
+      width: 100%;
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-raised);
+      color: var(--text);
+      margin-bottom: 12px;
+      font-size: 14px;
+    }
+    input:not([type="checkbox"]):focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
+
+    .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+    .btn {
+      background: var(--btn-bg);
+      color: var(--btn-text);
+      border: none;
+      height: 44px;
+      padding: 0 16px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 500;
+      width: 100%;
+      cursor: pointer;
+    }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-secondary { background: var(--surface-raised); color: var(--text); border: 1px solid var(--border-strong); margin-top: 8px; }
+
+    .btn-compact {
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .btn-danger-ghost { background: transparent; color: var(--red); border-color: var(--border); }
+    .btn-secondary-inline { background: var(--surface-raised); color: var(--text); border-color: var(--border-strong); }
+
+    .empty-note, .state-msg { font-size: 14px; color: var(--text-muted); padding: 12px 0 4px; }
+    .state-msg { text-align: center; padding: 28px 16px; }
+
+    .nav {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      z-index: 100;
+    }
+    .nav-inner {
+      max-width: 560px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 2px;
+      padding: 8px 6px calc(10px + env(safe-area-inset-bottom));
+    }
+    .nav-btn {
+      background: none;
+      border: none;
+      color: var(--text-muted);
+      font-size: 11px;
+      font-weight: 500;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      padding: 6px 2px;
+      border-radius: 10px;
+      cursor: pointer;
+    }
+    .nav-btn.active { color: var(--accent); background: var(--accent-soft); }
+
+    .hidden { display: none !important; }
+
+    .auth-box {
+      max-width: 360px;
+      margin: 120px auto;
+      padding: 24px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      text-align: center;
+    }
+    .auth-mark {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      margin-bottom: 16px;
+    }
+    .auth-box h2 { font-size: 24px; font-weight: 500; margin-bottom: 4px; }
+    .auth-sub { font-size: 14px; color: var(--text-secondary); margin-bottom: 24px; }
+    .auth-msg { margin-top: 12px; font-size: 13px; color: var(--red); }
+
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.6);
+      z-index: 200;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-panel {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      padding: 20px;
+      border-radius: 16px;
+      width: 100%;
+      max-width: 400px;
+    }
+    .modal-title { font-size: 16px; font-weight: 500; margin-bottom: 12px; }
+    .modal-text { font-size: 14px; color: var(--text-secondary); margin-bottom: 16px; }
+    .modal-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+    .modal-actions .btn-secondary { margin-top: 0; }
+    .btn-danger { background: var(--red); color: #fdfbf7; }
+
+    .field-label { display: block; font-size: 13px; color: var(--text-secondary); margin-bottom: 4px; }
+    .field-label input, .field-label textarea, .field-label select { margin-top: 6px; }
+
+    .toast-stack {
+      position: fixed;
+      left: 50%;
+      bottom: 84px;
+      transform: translateX(-50%);
+      width: calc(100% - 32px);
+      max-width: 528px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      z-index: 300;
+      pointer-events: none;
+    }
+    .toast {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: var(--surface-raised);
+      border: 1px solid var(--border-strong);
+      border-left: 3px solid var(--accent);
+      color: var(--text);
+      font-size: 14px;
+    }
+    .toast-error { border-left-color: var(--red); }
+    .toast-out { opacity: 0; transform: translateY(6px); }
+    .toast-msg { flex: 1; min-width: 0; }
+    .toast-close { background: none; border: none; color: var(--text-muted); cursor: pointer; padding: 4px; }
+
+    .picker-trigger {
+      width: 100%;
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-raised);
+      color: var(--text);
+      margin-bottom: 12px;
+      font-size: 14px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .picker-trigger.is-empty { color: var(--text-muted); }
+    .picker-backdrop { z-index: 260; }
+    .picker-panel { max-width: 360px; }
+
+    .cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+    .cal-month { font-size: 15px; font-weight: 500; }
+    .cal-weekdays { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin-bottom: 6px; text-align: center; font-size: 12px; color: var(--text-muted); }
+    .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin-bottom: 12px; }
+    .cal-day { height: 36px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--text); font-size: 13px; cursor: pointer; }
+    .cal-day.is-today { border-color: var(--border-strong); color: var(--accent); }
+    .cal-day.is-selected { background: var(--accent); color: #161513; font-weight: 600; }
+    .cal-quick { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+
+    .time-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+    .time-preview { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 18px; font-weight: 500; color: var(--accent); }
+    .time-section-label { font-size: 12px; color: var(--text-muted); margin-bottom: 6px; }
+    .wheel-labels { display: grid; grid-template-columns: 1fr 20px 1fr; text-align: center; font-size: 12px; color: var(--text-muted); margin-bottom: 6px; }
+    .wheel-wrap {
+      position: relative;
+      display: grid;
+      grid-template-columns: 1fr 20px 1fr;
+      align-items: center;
+      height: 200px;
+      margin-bottom: 12px;
+      background: var(--surface-raised);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 28%, #000 72%, transparent 100%);
+      mask-image: linear-gradient(to bottom, transparent 0%, #000 28%, #000 72%, transparent 100%);
+    }
+    .wheel-highlight { position: absolute; left: 8px; right: 8px; top: 80px; height: 40px; border-radius: 8px; background: var(--accent-soft); border: 1px solid var(--border-strong); pointer-events: none; }
+    .wheel-col { height: 200px; overflow-y: auto; scroll-snap-type: y mandatory; padding: 80px 0; scrollbar-width: none; }
+    .wheel-col::-webkit-scrollbar { display: none; }
+    .wheel-item { display: flex; align-items: center; justify-content: center; width: 100%; height: 40px; border: none; background: transparent; color: var(--text-muted); font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 18px; scroll-snap-align: center; cursor: pointer; }
+    .wheel-item.is-active { color: var(--accent); font-size: 20px; font-weight: 600; }
+    .wheel-sep { text-align: center; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 20px; color: var(--text-secondary); }
+
+    .file-picker {
+      display: flex;
+      align-items: center;
+      width: 100%;
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px dashed var(--border-strong);
+      background: var(--surface-raised);
+      color: var(--text-secondary);
+      font-size: 13px;
+      margin-bottom: 12px;
+      cursor: pointer;
+    }
+    .file-picker input[type="file"] { display: none; }
+
+    .event-photo-wrap { display: block; margin-top: 6px; }
+    .event-photo { display: block; max-width: 100%; max-height: 220px; border-radius: 8px; border: 1px solid var(--border); object-fit: cover; }
+  </style>
+</head>
+<body>
+  <div id="auth" class="auth-box">
+    <div class="auth-mark" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+    </div>
+    <h2>Питомцы</h2>
+    <p class="auth-sub">Профили, вес, напоминания и фото-дневник</p>
+    <button type="button" class="btn" onclick="quickLogin()">Войти</button>
+    <button type="button" class="btn btn-secondary install-trigger hidden" onclick="installPWA()">Установить приложение</button>
+    <p id="auth-msg" class="auth-msg"></p>
+  </div>
+
+  <div id="app" class="hidden">
+    <header>
+      <div class="header-inner">
+        <div class="brand">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <h1>Питомцы</h1>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="icon-btn icon-btn-accent install-trigger hidden" onclick="installPWA()">Установить</button>
+          <button type="button" class="icon-btn" onclick="openNotifSettings()" aria-label="Уведомления">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+          </button>
+          <button type="button" class="icon-btn" onclick="toggleTheme()">Тема</button>
+          <button type="button" class="icon-btn" onclick="signOutUser()">Выйти</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="content" id="content"></div>
+
+    <nav class="nav">
+      <div class="nav-inner">
+        <button type="button" class="nav-btn active" data-tab="pets" onclick="showTab('pets')">
+          <span>Питомцы</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="weight" onclick="showTab('weight')">
+          <span>Вес</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="reminders" onclick="showTab('reminders')">
+          <span>Напоминания</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="photos" onclick="showTab('photos')">
+          <span>Фото</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="report" onclick="showTab('report')">
+          <span>Отчет</span>
+        </button>
+      </div>
+    </nav>
+  </div>
+
+  <div id="ios-install-modal" class="modal-backdrop">
+    <div class="modal-panel">
+      <h3 class="modal-title">Установка на iPhone / iPad</h3>
+      <p class="modal-text">Нажмите кнопку «Поделиться» в Safari и выберите «На экран «Домой»».</p>
+      <button type="button" class="btn" onclick="closeIosInstallModal()">Понятно</button>
+    </div>
+  </div>
+
+  <div id="app-modal" class="modal-backdrop" role="dialog" aria-modal="true"></div>
+  <div id="picker-modal" class="modal-backdrop picker-backdrop" role="dialog" aria-modal="true"></div>
+  <div id="toast-container" class="toast-stack" aria-live="polite"></div>
+</body>
+</html>
