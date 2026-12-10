@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bytbot-pets-v1';
+const CACHE_NAME = 'bytbot-pets-v2';
 const PRECACHE_URLS = [
   './',
   './index.html',
