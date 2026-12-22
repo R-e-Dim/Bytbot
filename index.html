@@ -50,11 +50,13 @@
     let allWeights = [];
     let allReminders = [];
     let allPhotos = [];
+    let allTreatments = [];
 
     let unsubPets = null;
     let unsubWeights = null;
     let unsubReminders = null;
     let unsubPhotos = null;
+    let unsubTreatments = null;
 
     const MONTHS_RU = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
     const WEEKDAYS_RU = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
@@ -76,10 +78,10 @@
     }
 
     function stopBackgroundListeners() {
-      [unsubPets, unsubWeights, unsubReminders, unsubPhotos].forEach((fn) => {
+      [unsubPets, unsubWeights, unsubReminders, unsubPhotos, unsubTreatments].forEach((fn) => {
         if (typeof fn === 'function') fn();
       });
-      unsubPets = unsubWeights = unsubReminders = unsubPhotos = null;
+      unsubPets = unsubWeights = unsubReminders = unsubPhotos = unsubTreatments = null;
     }
 
     function escapeHtml(str) {
@@ -100,6 +102,11 @@
       return `${y}-${m}-${day}`;
     }
 
+    function getLocalTimeNow() {
+      const d = new Date();
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    }
+
     function formatDisplayDate(iso) {
       if (!iso) return '';
       const parts = iso.split('-');
@@ -112,21 +119,21 @@
       const cleaned = String(raw).trim().replace(',', '.');
       if (!cleaned) return null;
       const num = Number(cleaned);
-      if (!Number.isFinite(num) || num <= 0 || num > 250) return null;
-      return Math.round(num * 1000) / 1000;
+      if (!Number.isFinite(num) || num <= 0 || num > 250000) return null;
+      return Math.round(num * 10) / 10;
     }
 
-    function formatKg(val) {
+    function formatGrams(val) {
       if (val === null || val === undefined || !Number.isFinite(Number(val))) return '—';
-      return `${Number(val)} кг`;
+      return `${Math.round(Number(val) * 10) / 10} г`;
     }
 
     function formatDiff(diff) {
       if (diff === null || diff === undefined || !Number.isFinite(Number(diff))) return 'первый замер';
-      const n = Math.round(Number(diff) * 1000) / 1000;
-      if (n > 0) return `+${n} кг`;
-      if (n < 0) return `${n} кг`;
-      return '0 кг';
+      const n = Math.round(Number(diff) * 10) / 10;
+      if (n > 0) return `+${n} г`;
+      if (n < 0) return `${n} г`;
+      return '0 г';
     }
 
     function pluralRu(n, one, few, many) {
@@ -706,18 +713,16 @@
       await signOut(auth);
     };
 
-    window.toggleTheme = () => {
-      const isLight = document.body.classList.toggle('light');
-      localStorage.setItem('byt-theme', isLight ? 'light' : 'dark');
-      const meta = document.getElementById('meta-theme-color');
-      if (meta) meta.setAttribute('content', isLight ? '#fdfbf7' : '#1c1a18');
-    };
-
     window.showTab = (tab) => {
       document.querySelectorAll('.nav-btn').forEach((b) => {
         b.classList.toggle('active', b.dataset.tab === tab);
       });
       loadTab(tab);
+    };
+
+    window.openPetTreatment = (petId) => {
+      selectedPetId = petId;
+      window.showTab('treatment');
     };
 
     function loadTab(tab) {
@@ -729,6 +734,7 @@
       else if (tab === 'reminders') renderRemindersTab();
       else if (tab === 'photos') renderPhotosTab();
       else if (tab === 'report') renderReportTab();
+      else if (tab === 'treatment') renderTreatmentTab();
     }
 
     async function recalculatePetWeights(petId) {
@@ -747,7 +753,7 @@
       let prevWeight = null;
       for (const entry of petLogs) {
         const wNum = Number(entry.weight);
-        const diff = prevWeight === null ? null : Math.round((wNum - prevWeight) * 1000) / 1000;
+        const diff = prevWeight === null ? null : Math.round((wNum - prevWeight) * 10) / 10;
         await updateDoc(doc(db, 'weight_logs', entry.id), { diff });
         prevWeight = wNum;
       }
@@ -763,7 +769,7 @@
       const active = getActivePet();
       return `
         <select onchange="${onchangeFn}(this.value)">
-          ${allPets.map((p) => `<option value="${escapeHtml(p.id)}" ${active && p.id === active.id ? 'selected' : ''}>Питомец: ${escapeHtml(p.name)} (${escapeHtml(formatKg(p.current_weight))})</option>`).join('')}
+          ${allPets.map((p) => `<option value="${escapeHtml(p.id)}" ${active && p.id === active.id ? 'selected' : ''}>Питомец: ${escapeHtml(p.name)} (${escapeHtml(formatGrams(p.current_weight))})</option>`).join('')}
         </select>
       `;
     }
@@ -788,7 +794,10 @@
           <div class="card">
             <div class="card-head">
               <h3>Активный питомец: ${escapeHtml(active.name)}</h3>
-              <button type="button" class="btn-compact btn-secondary-inline" onclick="editPet('${escapeHtml(active.id)}')">Изменить</button>
+              <div class="row-actions">
+                <button type="button" class="btn-compact btn-treatment" onclick="openPetTreatment('${escapeHtml(active.id)}')">Лечение</button>
+                <button type="button" class="btn-compact btn-secondary-inline" onclick="editPet('${escapeHtml(active.id)}')">Изменить</button>
+              </div>
             </div>
             <div class="stat-grid" style="grid-template-columns: 1fr 1fr;">
               <div class="stat-cell">
@@ -798,7 +807,7 @@
               </div>
               <div class="stat-cell">
                 <span class="stat-label">Актуальный вес</span>
-                <strong class="stat-value" style="font-size:22px;">${escapeHtml(formatKg(active.current_weight))}</strong>
+                <strong class="stat-value" style="font-size:22px;">${escapeHtml(formatGrams(active.current_weight))}</strong>
                 <span class="meta-mono">по данным журнала</span>
               </div>
             </div>
@@ -811,7 +820,7 @@
           <div class="field-row">
             <input type="hidden" id="pet-birth" value="">
             <button type="button" id="pet-birth-btn" class="picker-trigger is-empty" onclick="pickFieldDate('pet-birth', 'pet-birth-btn')">День рождения</button>
-            <input id="pet-weight" placeholder="Вес, кг (например 4.2)">
+            <input id="pet-weight" placeholder="Вес, г (например 4200)">
           </div>
           <button type="button" class="btn" onclick="addPet(this)">Добавить питомца</button>
         </div>
@@ -828,6 +837,7 @@
                 <div class="item-top">
                   <strong class="row-title" onclick="editPet('${escapeHtml(p.id)}')">${isSel ? '● ' : ''}${escapeHtml(p.name)}</strong>
                   <div class="row-actions">
+                    <button type="button" class="btn-compact btn-treatment" onclick="openPetTreatment('${escapeHtml(p.id)}')">Лечение</button>
                     ${!isSel ? `<button type="button" class="btn-compact btn-secondary-inline" onclick="selectActivePet('${escapeHtml(p.id)}')">Выбрать</button>` : ''}
                     <button type="button" class="btn-compact btn-secondary-inline" onclick="editPet('${escapeHtml(p.id)}')">Изменить</button>
                     <button type="button" class="icon-btn-del" onclick="deletePet('${escapeHtml(p.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
@@ -836,7 +846,7 @@
                 <div class="row-meta">
                   <span>Возраст: <strong>${escapeHtml(calcAge(p.birth_date))}</strong></span>
                   <span class="meta-mono">д.р. ${escapeHtml(formatDisplayDate(p.birth_date))}</span>
-                  <span class="meta-mono">вес: ${escapeHtml(formatKg(p.current_weight))}</span>
+                  <span class="meta-mono">вес: ${escapeHtml(formatGrams(p.current_weight))}</span>
                 </div>
               </div>
             `;
@@ -851,7 +861,7 @@
       const weight = parseWeight(document.getElementById('pet-weight').value);
       if (!name) return showToast('Введите кличку', 'error');
       if (!birthDate) return showToast('Выберите день рождения', 'error');
-      if (weight === null) return showToast('Введите корректный вес', 'error');
+      if (weight === null) return showToast('Введите корректный вес в граммах', 'error');
 
       if (btn) { btn.disabled = true; btn.textContent = 'Сохраняем...'; }
       try {
@@ -889,7 +899,7 @@
       const res = await showEditModal('Изменить данные питомца', [
         { name: 'name', label: 'Кличка', type: 'text', value: p.name || '', required: true },
         { name: 'birth_date', label: 'День рождения', type: 'date', value: p.birth_date || '', required: true },
-        { name: 'current_weight', label: 'Текущий вес, кг', type: 'text', value: String(p.current_weight ?? ''), required: true }
+        { name: 'current_weight', label: 'Текущий вес, г', type: 'text', value: String(p.current_weight ?? ''), required: true }
       ]);
       if (!res) return;
       const w = parseWeight(res.current_weight);
@@ -907,6 +917,191 @@
       await deleteDoc(doc(db, 'pets', id));
       if (selectedPetId === id) selectedPetId = '';
       showToast('Питомец удален', 'info');
+    };
+
+    // --- ЛЕЧЕНИЕ (ГЛЮКОЗА, ТЕМПЕРАТУРА, ЕДА) ---
+    function renderTreatmentTab() {
+      const active = getActivePet();
+      const content = document.getElementById('content');
+      if (!active) {
+        content.innerHTML = `<div class="card"><p class="empty-note">Сначала добавьте питомца во вкладке «Питомцы».</p></div>`;
+        return;
+      }
+
+      const nowDate = getLocalToday();
+      const nowTime = getLocalTimeNow();
+
+      const petRecords = allTreatments
+        .filter((t) => t.pet_id === active.id)
+        .sort((a, b) => {
+          const dk = (b.date || '').localeCompare(a.date || '');
+          if (dk !== 0) return dk;
+          const tk = (b.time || '').localeCompare(a.time || '');
+          if (tk !== 0) return tk;
+          return (b.created_at?.seconds || 0) - (a.created_at?.seconds || 0);
+        });
+
+      const glucoseLogs = petRecords.filter((t) => t.type === 'glucose');
+      const tempLogs = petRecords.filter((t) => t.type === 'temperature');
+      const foodLogs = petRecords.filter((t) => t.type === 'food');
+
+      content.innerHTML = `
+        <div class="page-head">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <h2 class="page-title">Лечение: ${escapeHtml(active.name)}</h2>
+            <button type="button" class="btn-compact btn-secondary-inline" onclick="showTab('pets')">← К питомцам</button>
+          </div>
+          <p class="page-sub">Глюкоза, температура и еда</p>
+        </div>
+
+        <div class="card">
+          ${petSelectorHtml('selectActivePet')}
+        </div>
+
+        <!-- ГЛЮКОЗА -->
+        <div class="card">
+          <div class="card-head">
+            <h3>Глюкоза</h3>
+            <span class="meta-mono">${glucoseLogs.length}</span>
+          </div>
+          <div class="field-row">
+            <input id="tr-glu-val" placeholder="Значение (ммоль/л)">
+            <input id="tr-glu-note" placeholder="Заметка / примечание">
+          </div>
+          <div class="field-row">
+            <input type="hidden" id="tr-glu-date" value="${nowDate}">
+            <button type="button" id="tr-glu-date-btn" class="picker-trigger" onclick="pickFieldDate('tr-glu-date', 'tr-glu-date-btn')">${formatDisplayDate(nowDate)}</button>
+            <input type="hidden" id="tr-glu-time" value="${nowTime}">
+            <button type="button" id="tr-glu-time-btn" class="picker-trigger" onclick="pickFieldTime('tr-glu-time', 'tr-glu-time-btn')">${nowTime}</button>
+          </div>
+          <button type="button" class="btn" onclick="addTreatmentLog('glucose', this)">Записать глюкозу</button>
+
+          ${glucoseLogs.length ? `<div class="treatment-list">${glucoseLogs.map((item) => `
+            <div class="item">
+              <div class="row-main">
+                <div class="weight-line">
+                  <span class="meta-mono">${escapeHtml(formatDisplayDate(item.date))} ${escapeHtml(item.time || '')}</span>
+                  <strong>${escapeHtml(item.value)} ммоль/л</strong>
+                </div>
+                ${item.note ? `<div class="row-note">${escapeHtml(item.note)}</div>` : ''}
+              </div>
+              <button type="button" class="icon-btn-del" onclick="deleteTreatmentLog('${escapeHtml(item.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+            </div>
+          `).join('')}</div>` : '<p class="empty-note">Записей о глюкозе пока нет.</p>'}
+        </div>
+
+        <!-- ТЕМПЕРАТУРА -->
+        <div class="card">
+          <div class="card-head">
+            <h3>Температура</h3>
+            <span class="meta-mono">${tempLogs.length}</span>
+          </div>
+          <div class="field-row">
+            <input id="tr-temp-val" placeholder="Температура, °C">
+            <input id="tr-temp-note" placeholder="Заметка / примечание">
+          </div>
+          <div class="field-row">
+            <input type="hidden" id="tr-temp-date" value="${nowDate}">
+            <button type="button" id="tr-temp-date-btn" class="picker-trigger" onclick="pickFieldDate('tr-temp-date', 'tr-temp-date-btn')">${formatDisplayDate(nowDate)}</button>
+            <input type="hidden" id="tr-temp-time" value="${nowTime}">
+            <button type="button" id="tr-temp-time-btn" class="picker-trigger" onclick="pickFieldTime('tr-temp-time', 'tr-temp-time-btn')">${nowTime}</button>
+          </div>
+          <button type="button" class="btn" onclick="addTreatmentLog('temperature', this)">Записать температуру</button>
+
+          ${tempLogs.length ? `<div class="treatment-list">${tempLogs.map((item) => `
+            <div class="item">
+              <div class="row-main">
+                <div class="weight-line">
+                  <span class="meta-mono">${escapeHtml(formatDisplayDate(item.date))} ${escapeHtml(item.time || '')}</span>
+                  <strong>${escapeHtml(item.value)} °C</strong>
+                </div>
+                ${item.note ? `<div class="row-note">${escapeHtml(item.note)}</div>` : ''}
+              </div>
+              <button type="button" class="icon-btn-del" onclick="deleteTreatmentLog('${escapeHtml(item.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+            </div>
+          `).join('')}</div>` : '<p class="empty-note">Записей о температуре пока нет.</p>'}
+        </div>
+
+        <!-- ЕДА -->
+        <div class="card">
+          <div class="card-head">
+            <h3>Еда</h3>
+            <span class="meta-mono">${foodLogs.length}</span>
+          </div>
+          <input id="tr-food-val" placeholder="Что и сколько съел (например: паштет 40 г)">
+          <input id="tr-food-note" placeholder="Примечание (аппетит, реакция и т.д.)">
+          <div class="field-row">
+            <input type="hidden" id="tr-food-date" value="${nowDate}">
+            <button type="button" id="tr-food-date-btn" class="picker-trigger" onclick="pickFieldDate('tr-food-date', 'tr-food-date-btn')">${formatDisplayDate(nowDate)}</button>
+            <input type="hidden" id="tr-food-time" value="${nowTime}">
+            <button type="button" id="tr-food-time-btn" class="picker-trigger" onclick="pickFieldTime('tr-food-time', 'tr-food-time-btn')">${nowTime}</button>
+          </div>
+          <button type="button" class="btn" onclick="addTreatmentLog('food', this)">Записать еду</button>
+
+          ${foodLogs.length ? `<div class="treatment-list">${foodLogs.map((item) => `
+            <div class="item">
+              <div class="row-main">
+                <div class="weight-line">
+                  <span class="meta-mono">${escapeHtml(formatDisplayDate(item.date))} ${escapeHtml(item.time || '')}</span>
+                  <strong>${escapeHtml(item.value)}</strong>
+                </div>
+                ${item.note ? `<div class="row-note">${escapeHtml(item.note)}</div>` : ''}
+              </div>
+              <button type="button" class="icon-btn-del" onclick="deleteTreatmentLog('${escapeHtml(item.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+            </div>
+          `).join('')}</div>` : '<p class="empty-note">Записей о еде пока нет.</p>'}
+        </div>
+      `;
+    }
+
+    window.addTreatmentLog = async (type, btn) => {
+      const active = getActivePet();
+      if (!active) return;
+
+      const prefix = type === 'glucose' ? 'tr-glu' : (type === 'temperature' ? 'tr-temp' : 'tr-food');
+      const valueEl = document.getElementById(`${prefix}-val`);
+      const noteEl = document.getElementById(`${prefix}-note`);
+      const dateEl = document.getElementById(`${prefix}-date`);
+      const timeEl = document.getElementById(`${prefix}-time`);
+
+      const value = valueEl ? valueEl.value.trim() : '';
+      const note = noteEl ? noteEl.value.trim() : '';
+      const date = dateEl ? dateEl.value : getLocalToday();
+      const time = timeEl ? timeEl.value : getLocalTimeNow();
+
+      if (!value) {
+        const msg = type === 'glucose' ? 'Введите уровень глюкозы'
+          : (type === 'temperature' ? 'Введите температуру' : 'Опишите приём пищи');
+        return showToast(msg, 'error');
+      }
+
+      const originalText = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = 'Сохраняем...'; }
+      try {
+        await addDoc(collection(db, 'treatment_logs'), {
+          pet_id: active.id,
+          pet_name: active.name,
+          type,
+          value,
+          note,
+          date,
+          time,
+          created_at: serverTimestamp()
+        });
+        if (valueEl) valueEl.value = '';
+        if (noteEl) noteEl.value = '';
+        showToast('Запись добавлена', 'info');
+      } catch (e) {
+        showToast('Ошибка: ' + e.message, 'error');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = originalText; }
+      }
+    };
+
+    window.deleteTreatmentLog = async (id) => {
+      if (!await showConfirm('Удалить запись', 'Запись будет удалена из раздела лечения.')) return;
+      await deleteDoc(doc(db, 'treatment_logs', id));
+      showToast('Запись удалена', 'info');
     };
 
     // --- 2. УЧЕТ ВЕСА ---
@@ -929,7 +1124,7 @@
       content.innerHTML = `
         <div class="page-head">
           <h2 class="page-title">Учет веса</h2>
-          <p class="page-sub">${escapeHtml(active.name)} · актуальный вес ${escapeHtml(formatKg(active.current_weight))}</p>
+          <p class="page-sub">${escapeHtml(active.name)} · актуальный вес ${escapeHtml(formatGrams(active.current_weight))}</p>
         </div>
 
         <div class="card">
@@ -937,7 +1132,7 @@
           <div class="field-row">
             <input type="hidden" id="w-date" value="${getLocalToday()}">
             <button type="button" id="w-date-btn" class="picker-trigger" onclick="pickFieldDate('w-date', 'w-date-btn')">${formatDisplayDate(getLocalToday())}</button>
-            <input id="w-val" placeholder="Вес, кг (например 4.35)">
+            <input id="w-val" placeholder="Вес, г (например 4350)">
           </div>
           <button type="button" class="btn" onclick="addWeightLog(this)">Записать замер</button>
         </div>
@@ -955,7 +1150,7 @@
                 <div class="row-main">
                   <div class="weight-line">
                     <span class="meta-mono">${escapeHtml(formatDisplayDate(item.date))}</span>
-                    <strong>${escapeHtml(formatKg(item.weight))}</strong>
+                    <strong>${escapeHtml(formatGrams(item.weight))}</strong>
                     <span class="meta-mono ${diffClass}">(${escapeHtml(diffStr)})</span>
                   </div>
                 </div>
@@ -973,7 +1168,7 @@
       const logDate = document.getElementById('w-date').value;
       const weight = parseWeight(document.getElementById('w-val').value);
       if (!logDate) return showToast('Выберите дату замера', 'error');
-      if (weight === null) return showToast('Введите корректный вес', 'error');
+      if (weight === null) return showToast('Введите корректный вес в граммах', 'error');
 
       if (btn) { btn.disabled = true; btn.textContent = 'Сохраняем...'; }
       try {
@@ -1307,8 +1502,8 @@
       if (weightsInRange.length >= 2) {
         const firstW = Number(weightsInRange[0].weight);
         const lastW = Number(weightsInRange[weightsInRange.length - 1].weight);
-        const delta = Math.round((lastW - firstW) * 1000) / 1000;
-        periodDeltaText = delta > 0 ? `+${delta} кг` : `${delta} кг`;
+        const delta = Math.round((lastW - firstW) * 10) / 10;
+        periodDeltaText = delta > 0 ? `+${delta} г` : `${delta} г`;
       } else if (weightsInRange.length === 1) {
         periodDeltaText = '1 замер';
       }
@@ -1324,7 +1519,7 @@
           ${weightsInRange.length ? weightsInRange.map((w) => `
             <div class="item">
               <span class="meta-mono">${escapeHtml(formatDisplayDate(w.date))}</span>
-              <strong>${escapeHtml(formatKg(w.weight))}</strong>
+              <strong>${escapeHtml(formatGrams(w.weight))}</strong>
               <span class="meta-mono">(${escapeHtml(formatDiff(w.diff))})</span>
             </div>
           `).join('') : '<p class="empty-note">Замеров веса за выбранный период нет.</p>'}
@@ -1347,7 +1542,7 @@
       unsubPets = onSnapshot(query(collection(db, 'pets'), orderBy('created_at', 'asc')), (snap) => {
         allPets = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
         const curTab = document.querySelector('.nav-btn.active')?.dataset.tab || 'pets';
-        if (curTab === 'pets' || curTab === 'weight' || curTab === 'photos' || curTab === 'report') {
+        if (curTab === 'pets' || curTab === 'weight' || curTab === 'photos' || curTab === 'report' || curTab === 'treatment') {
           loadTab(curTab);
         }
       });
@@ -1371,6 +1566,12 @@
         const curTab = document.querySelector('.nav-btn.active')?.dataset.tab;
         if (curTab === 'photos') renderPhotosTab();
         else if (curTab === 'report') window.buildPetReport?.();
+      });
+
+      unsubTreatments = onSnapshot(collection(db, 'treatment_logs'), (snap) => {
+        allTreatments = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        const curTab = document.querySelector('.nav-btn.active')?.dataset.tab;
+        if (curTab === 'treatment') renderTreatmentTab();
       });
     }
 
@@ -1556,8 +1757,8 @@
     }
     .item:last-child { border-bottom: none; padding-bottom: 0; }
     .item-col { flex-direction: column; align-items: stretch; gap: 6px; }
-    .item-top { display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 8px; }
-    .row-actions { display: flex; align-items: center; gap: 6px; }
+    .item-top { display: flex; justify-content: space-between; align-items: center; width: 100%; gap: 8px; flex-wrap: wrap; }
+    .row-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
     .check {
       width: 20px;
@@ -1571,7 +1772,9 @@
     .row-title { font-size: 15px; font-weight: 500; color: var(--text); cursor: pointer; word-break: break-word; }
     .row-title.is-done { text-decoration: line-through; color: var(--text-muted); }
     .row-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+    .row-note { font-size: 13px; color: var(--text-secondary); margin-top: 3px; word-break: break-word; }
     .weight-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
+    .treatment-list { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 4px; }
 
     .icon-btn-del {
       background: none;
@@ -1628,6 +1831,7 @@
     }
     .btn-danger-ghost { background: transparent; color: var(--red); border-color: var(--border); }
     .btn-secondary-inline { background: var(--surface-raised); color: var(--text); border-color: var(--border-strong); }
+    .btn-treatment { background: var(--accent-soft); color: var(--accent); border-color: rgba(217, 119, 6, 0.35); }
 
     .empty-note, .state-msg { font-size: 14px; color: var(--text-muted); padding: 12px 0 4px; }
     .state-msg { text-align: center; padding: 28px 16px; }
@@ -1645,15 +1849,15 @@
       max-width: 560px;
       margin: 0 auto;
       display: grid;
-      grid-template-columns: repeat(5, 1fr);
+      grid-template-columns: repeat(6, 1fr);
       gap: 2px;
-      padding: 8px 6px calc(10px + env(safe-area-inset-bottom));
+      padding: 8px 4px calc(10px + env(safe-area-inset-bottom));
     }
     .nav-btn {
       background: none;
       border: none;
       color: var(--text-muted);
-      font-size: 11px;
+      font-size: 10px;
       font-weight: 500;
       display: flex;
       flex-direction: column;
@@ -1825,7 +2029,7 @@
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
     </div>
     <h2>Питомцы</h2>
-    <p class="auth-sub">Профили, вес, напоминания и фото-дневник</p>
+    <p class="auth-sub">Профили, вес, лечение, напоминания и фото-дневник</p>
     <button type="button" class="btn" onclick="quickLogin()">Войти</button>
     <button type="button" class="btn btn-secondary install-trigger hidden" onclick="installPWA()">Установить приложение</button>
     <p id="auth-msg" class="auth-msg"></p>
@@ -1858,6 +2062,9 @@
         </button>
         <button type="button" class="nav-btn" data-tab="weight" onclick="showTab('weight')">
           <span>Вес</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="treatment" onclick="showTab('treatment')">
+          <span>Лечение</span>
         </button>
         <button type="button" class="nav-btn" data-tab="reminders" onclick="showTab('reminders')">
           <span>Напоминания</span>
