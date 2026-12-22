@@ -713,6 +713,13 @@
       await signOut(auth);
     };
 
+    window.toggleTheme = () => {
+      const isLight = document.body.classList.toggle('light');
+      localStorage.setItem('byt-theme', isLight ? 'light' : 'dark');
+      const meta = document.getElementById('meta-theme-color');
+      if (meta) meta.setAttribute('content', isLight ? '#fdfbf7' : '#1c1a18');
+    };
+
     window.showTab = (tab) => {
       document.querySelectorAll('.nav-btn').forEach((b) => {
         b.classList.toggle('active', b.dataset.tab === tab);
@@ -978,14 +985,17 @@
 
           ${glucoseLogs.length ? `<div class="treatment-list">${glucoseLogs.map((item) => `
             <div class="item">
-              <div class="row-main">
+              <div class="row-main" onclick="editTreatmentLog('${escapeHtml(item.id)}')">
                 <div class="weight-line">
                   <span class="meta-mono">${escapeHtml(formatDisplayDate(item.date))} ${escapeHtml(item.time || '')}</span>
                   <strong>${escapeHtml(item.value)} ммоль/л</strong>
                 </div>
                 ${item.note ? `<div class="row-note">${escapeHtml(item.note)}</div>` : ''}
               </div>
-              <button type="button" class="icon-btn-del" onclick="deleteTreatmentLog('${escapeHtml(item.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+              <div class="row-actions">
+                <button type="button" class="btn-compact btn-secondary-inline" onclick="editTreatmentLog('${escapeHtml(item.id)}')">Изменить</button>
+                <button type="button" class="icon-btn-del" onclick="deleteTreatmentLog('${escapeHtml(item.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+              </div>
             </div>
           `).join('')}</div>` : '<p class="empty-note">Записей о глюкозе пока нет.</p>'}
         </div>
@@ -1010,14 +1020,17 @@
 
           ${tempLogs.length ? `<div class="treatment-list">${tempLogs.map((item) => `
             <div class="item">
-              <div class="row-main">
+              <div class="row-main" onclick="editTreatmentLog('${escapeHtml(item.id)}')">
                 <div class="weight-line">
                   <span class="meta-mono">${escapeHtml(formatDisplayDate(item.date))} ${escapeHtml(item.time || '')}</span>
                   <strong>${escapeHtml(item.value)} °C</strong>
                 </div>
                 ${item.note ? `<div class="row-note">${escapeHtml(item.note)}</div>` : ''}
               </div>
-              <button type="button" class="icon-btn-del" onclick="deleteTreatmentLog('${escapeHtml(item.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+              <div class="row-actions">
+                <button type="button" class="btn-compact btn-secondary-inline" onclick="editTreatmentLog('${escapeHtml(item.id)}')">Изменить</button>
+                <button type="button" class="icon-btn-del" onclick="deleteTreatmentLog('${escapeHtml(item.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+              </div>
             </div>
           `).join('')}</div>` : '<p class="empty-note">Записей о температуре пока нет.</p>'}
         </div>
@@ -1040,14 +1053,17 @@
 
           ${foodLogs.length ? `<div class="treatment-list">${foodLogs.map((item) => `
             <div class="item">
-              <div class="row-main">
+              <div class="row-main" onclick="editTreatmentLog('${escapeHtml(item.id)}')">
                 <div class="weight-line">
                   <span class="meta-mono">${escapeHtml(formatDisplayDate(item.date))} ${escapeHtml(item.time || '')}</span>
                   <strong>${escapeHtml(item.value)}</strong>
                 </div>
                 ${item.note ? `<div class="row-note">${escapeHtml(item.note)}</div>` : ''}
               </div>
-              <button type="button" class="icon-btn-del" onclick="deleteTreatmentLog('${escapeHtml(item.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+              <div class="row-actions">
+                <button type="button" class="btn-compact btn-secondary-inline" onclick="editTreatmentLog('${escapeHtml(item.id)}')">Изменить</button>
+                <button type="button" class="icon-btn-del" onclick="deleteTreatmentLog('${escapeHtml(item.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+              </div>
             </div>
           `).join('')}</div>` : '<p class="empty-note">Записей о еде пока нет.</p>'}
         </div>
@@ -1098,6 +1114,37 @@
       }
     };
 
+    window.editTreatmentLog = async (id) => {
+      const item = allTreatments.find((t) => t.id === id);
+      if (!item) return;
+
+      const valLabel = item.type === 'glucose' ? 'Глюкоза (ммоль/л)'
+        : (item.type === 'temperature' ? 'Температура (°C)' : 'Что и сколько съел');
+      const noteLabel = item.type === 'food'
+        ? 'Примечание (аппетит, реакция и т.д.)'
+        : 'Заметка / примечание';
+
+      const res = await showEditModal('Изменить запись лечения', [
+        { name: 'value', label: valLabel, type: 'text', value: item.value || '', required: true },
+        { name: 'note', label: noteLabel, type: 'text', value: item.note || '' },
+        { name: 'date', label: 'Дата', type: 'date', value: item.date || getLocalToday(), required: true },
+        { name: 'time', label: 'Время', type: 'time', value: item.time || getLocalTimeNow(), required: true }
+      ]);
+      if (!res) return;
+
+      try {
+        await updateDoc(doc(db, 'treatment_logs', id), {
+          value: res.value,
+          note: res.note,
+          date: res.date,
+          time: res.time
+        });
+        showToast('Запись обновлена', 'info');
+      } catch (e) {
+        showToast('Ошибка: ' + e.message, 'error');
+      }
+    };
+
     window.deleteTreatmentLog = async (id) => {
       if (!await showConfirm('Удалить запись', 'Запись будет удалена из раздела лечения.')) return;
       await deleteDoc(doc(db, 'treatment_logs', id));
@@ -1140,21 +1187,27 @@
         <div class="card">
           <div class="card-head">
             <h3>Журнал взвешиваний</h3>
-            <span class="meta-mono">Дата · Вес · Разница</span>
+            <div class="row-actions">
+              <button type="button" class="btn-compact btn-secondary-inline" onclick="convertPetWeightsKgToGrams('${escapeHtml(active.id)}')">кг → г</button>
+              <span class="meta-mono">Дата · Вес · Разница</span>
+            </div>
           </div>
           ${petLogs.length ? petLogs.map((item) => {
             const diffStr = formatDiff(item.diff);
             const diffClass = Number(item.diff) > 0 ? 'diff-pos' : (Number(item.diff) < 0 ? 'diff-neg' : '');
             return `
               <div class="item">
-                <div class="row-main">
+                <div class="row-main" onclick="editWeightLog('${escapeHtml(item.id)}', '${escapeHtml(active.id)}')">
                   <div class="weight-line">
                     <span class="meta-mono">${escapeHtml(formatDisplayDate(item.date))}</span>
                     <strong>${escapeHtml(formatGrams(item.weight))}</strong>
                     <span class="meta-mono ${diffClass}">(${escapeHtml(diffStr)})</span>
                   </div>
                 </div>
-                <button type="button" class="icon-btn-del" onclick="deleteWeightLog('${escapeHtml(item.id)}', '${escapeHtml(active.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+                <div class="row-actions">
+                  <button type="button" class="btn-compact btn-secondary-inline" onclick="editWeightLog('${escapeHtml(item.id)}', '${escapeHtml(active.id)}')">Изменить</button>
+                  <button type="button" class="icon-btn-del" onclick="deleteWeightLog('${escapeHtml(item.id)}', '${escapeHtml(active.id)}')" aria-label="Удалить">${ICON_DELETE}</button>
+                </div>
               </div>
             `;
           }).join('') : '<p class="empty-note">Замеров веса пока нет.</p>'}
@@ -1188,6 +1241,53 @@
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = 'Записать замер'; }
       }
+    };
+
+    window.editWeightLog = async (logId, petId) => {
+      const entry = allWeights.find((w) => w.id === logId);
+      if (!entry) return;
+      const res = await showEditModal('Изменить замер веса', [
+        { name: 'date', label: 'Дата', type: 'date', value: entry.date || getLocalToday(), required: true },
+        { name: 'weight', label: 'Вес, г', type: 'text', value: String(entry.weight ?? ''), required: true }
+      ]);
+      if (!res) return;
+      const w = parseWeight(res.weight);
+      if (w === null) return showToast('Введите корректный вес в граммах', 'error');
+      await updateDoc(doc(db, 'weight_logs', logId), {
+        date: res.date,
+        weight: w
+      });
+      await recalculatePetWeights(petId);
+      showToast('Замер обновлен', 'info');
+    };
+
+    window.convertPetWeightsKgToGrams = async (petId) => {
+      const pet = allPets.find((p) => p.id === petId);
+      if (!pet) return;
+      const petLogs = allWeights.filter((w) => w.pet_id === petId);
+      const candidates = petLogs.filter((w) => Number(w.weight) > 0 && Number(w.weight) < 20);
+
+      if (!candidates.length && !(Number(pet.current_weight) > 0 && Number(pet.current_weight) < 20)) {
+        return showToast('Нет значений меньше 20 для перевода из кг в г', 'info');
+      }
+
+      const ok = await showConfirm(
+        'Перевести кг в граммы',
+        `Умножить на 1000 значения меньше 20 у питомца «${pet.name}» (записей: ${candidates.length})?`,
+        'Перевести'
+      );
+      if (!ok) return;
+
+      for (const item of candidates) {
+        const grams = Math.round(Number(item.weight) * 1000 * 10) / 10;
+        await updateDoc(doc(db, 'weight_logs', item.id), { weight: grams });
+      }
+      if (Number(pet.current_weight) > 0 && Number(pet.current_weight) < 20) {
+        const curGrams = Math.round(Number(pet.current_weight) * 1000 * 10) / 10;
+        await updateDoc(doc(db, 'pets', petId), { current_weight: curGrams });
+      }
+      await recalculatePetWeights(petId);
+      showToast('Вес переведен в граммы и пересчитан', 'info');
     };
 
     window.deleteWeightLog = async (logId, petId) => {
@@ -1768,7 +1868,7 @@
       cursor: pointer;
     }
 
-    .row-main { flex: 1; min-width: 0; }
+    .row-main { flex: 1; min-width: 0; cursor: pointer; }
     .row-title { font-size: 15px; font-weight: 500; color: var(--text); cursor: pointer; word-break: break-word; }
     .row-title.is-done { text-decoration: line-through; color: var(--text-muted); }
     .row-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted); margin-top: 4px; }
